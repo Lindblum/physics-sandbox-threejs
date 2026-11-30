@@ -104,7 +104,8 @@ function isHeadsetBrowser() {
 }
 
 // `list` with `id` added, or taken out if it was there
-const toggleIn = (id) => (list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+/** `id` added to the list, or taken out if there; added, it closes the others at its level (`siblings`), to save the panel's height (threejs-ui). */
+const toggleAlone = (id, siblings) => (list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list.filter((x) => !siblings.includes(x)), id]);
 
 // Accessibility settings and XR Resolution are remembered in this browser
 const TOOLS_KEY = 'physics-sandbox.tools';
@@ -377,9 +378,19 @@ function useViewerState() {
         setGroups([]);
         setDropdowns([]);
       },
-      // each opens and closes on its own, leaving the others as they are
-      toggleGroup: (id) => setGroups(toggleIn(id)),
-      toggleDropdown: (id) => setDropdowns(toggleIn(id)),
+      // one group open at a time, and one dropdown in each: opening one closes the others beside it
+      // (`items`: the panel's, to find them); a group closed takes its open dropdowns with it
+      toggleGroup: (id, items) => {
+        const groups = items.filter((item) => item.group);
+        setGroups(toggleAlone(id, groups.map((g) => g.id)));
+        const hidden = settingItems(groups.filter((g) => g.id !== id)).map((item) => item.id);
+        setDropdowns((list) => list.filter((x) => !hidden.includes(x)));
+      },
+      toggleDropdown: (id, items) => {
+        const home = items.find((item) => item.group && settingItems([item]).some((s) => s.id === id));
+        const siblings = settingItems(home ? [home] : items.filter((item) => !item.group)).filter((item) => item.dropdown).map((item) => item.id);
+        setDropdowns(toggleAlone(id, siblings));
+      },
       closeDropdown: (id) => setDropdowns((list) => list.filter((x) => x !== id)),
       dragTextSize,
       commitTextSize,
@@ -972,8 +983,8 @@ export default function App() {
       if (inXR) exitXR();
       else selectView('hmd');
     }
-    else if (items.find((item) => item.id === id)?.group) actions.toggleGroup(id);
-    else if (settingItems([...items, ...tools.items]).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id);
+    else if (items.find((item) => item.id === id)?.group) actions.toggleGroup(id, items);
+    else if (settingItems([...items, ...tools.items]).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id, [...items, ...tools.items]);
     else if (id === 'gravity') actions.toggleGravity();
     else if (ALLOW.some((a) => a.id === id)) actions.toggleAllowed(ALLOW.find((a) => a.id === id).kind);
     else if (id === 'simulation') actions.togglePause();
