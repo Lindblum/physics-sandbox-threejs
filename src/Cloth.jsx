@@ -22,6 +22,12 @@ import { pours, useGrainPointer } from './grains.js';
 //   stuffing         (cloth) a gentle pressure inside pushes out toward the
 //                    volume it was made with: a cloth cube is a cushion, a ball
 //                    a beanbag; its shape matching is slight, so it slumps and folds
+//   surface tension  (film: a soap bubble) no threads, and no shape of its own:
+//                    each point is pulled toward the middle of its neighbours,
+//                    which shrinks the film's area, and the air inside pushes
+//                    out to keep the volume it was blown with; the least area
+//                    round a volume is a ball, so whatever shape it's blown in
+//                    (or stretched into, by hands) it pulls round, wobbling
 //
 // A soft body weighs what the solid would; cloth what its fabric does. A
 // hand, or the mouse (Select's left button, or the middle one), picks one up
@@ -35,10 +41,15 @@ const MAX_POINTS = 900;
 const MASS_PER_POINT = 0.002; // kg (lighter, and things resting on it would press through)
 const STUFFING = 3000; // Pa of pressure for each part of its volume it's lost (more: firmer)
 const MAX_PRESSURE = 1500; // Pa
-const DAMPING = { cloth: 1.5, soft: 0.5 }; // per second: how quickly its wobbling dies down (unless its material's damping says)
-const SETTLE = { cloth: 2, soft: 10 }; // per second: how quickly its points' wobbling against each other dies down (as a whole it moves and turns on undamped)
+const DAMPING = { cloth: 1.5, soft: 0.5, film: 3 }; // per second: how quickly its wobbling dies down (unless its material's damping says)
+const SETTLE = { cloth: 2, soft: 10, film: 3 }; // per second: how quickly its points' wobbling against each other dies down (as a whole it moves and turns on undamped)
 const YIELD = 0.01; // m: a plastic soft body pushed further than this out of shape keeps part of it (its own weight sags it less)
 const SET = 0.3; // ...this much of it, each step
+// film: its surface tension (each step, each point moved this much of its share of the pull that shrinks
+// the film's area, as velocity: it overshoots, so the film wobbles as it rounds)...
+const TENSION = 0.03;
+const AIR_HELD = 20; // ...against the air inside, its pressure up this much for each part of its volume it's lost
+const EVEN_OUT = 0.01; // ...and its points drift this much of the way to their neighbours' middle along the film, so they stay evenly spread
 const FALLEN_Y = -10;
 
 const looks = new Map();
@@ -132,7 +143,9 @@ export function clothMesh(def, detail) {
   const shape = points.map((p) => p.clone().sub(centre));
   if (def.grains?.length === points.length * 3) points = points.map((_, i) => new THREE.Vector3().fromArray(def.grains, i * 3));
   const sorted = [...rest].sort((a, b) => a - b);
-  return { points, triangles: surface.triangles, edges, rest, radius: sorted[Math.floor(sorted.length / 2)] * 0.4, volume, shape };
+  const neighbours = points.map(() => []);
+  for (const [a, b] of edges) neighbours[a].push(b), neighbours[b].push(a);
+  return { points, triangles: surface.triangles, edges, rest, radius: sorted[Math.floor(sorted.length / 2)] * 0.4, volume, shape, neighbours };
 }
 
 /** A closed mesh's volume (its triangles outward). */
@@ -175,6 +188,59 @@ function rotationFitting(points, shape, centre, last) {
     for (let j = 0; j < 9; j++) r.elements[j] = 0.5 * (r.elements[j] + inv.elements[j]);
   }
   return r.determinant() > 0 ? r : last;
+}
+
+/**
+ * A film's surface tension, one step of `dt`: each of its points (`bodies`,
+ * at `at`) pulled as shrinking the film's area pulls it (each triangle's
+ * corner toward its opposite edge), against the air inside pushing out (its
+ * share of the surface, by the pressure: the Laplace pressure 2γ / r of a
+ * ball of its volume, more the more it's squeezed). The least area round a
+ * volume is a ball: balanced, it's round.
+ */
+const _sides = [];
+function surfaceTension(bodies, at, mesh, dt) {
+  const n = at.length;
+  while (_sides.length < n * 2) _sides.push(new THREE.Vector3());
+  const pull = _sides.slice(0, n); // (the area's shrinking pull on each point)
+  const out = _sides.slice(n, n * 2); // (its share of the surface, twice its area along its normal, times 3)
+  for (let i = 0; i < n; i++) pull[i].set(0, 0, 0), out[i].set(0, 0, 0);
+  let volume = 0;
+  for (const [a, b, c] of mesh.triangles) {
+    _n.crossVectors(_e1.subVectors(at[b], at[a]), _e2.subVectors(at[c], at[a]));
+    out[a].add(_n);
+    out[b].add(_n);
+    out[c].add(_n);
+    volume += at[a].dot(_e1.crossVectors(at[b], at[c])) / 6;
+    const twice = _n.length();
+    if (twice < 1e-12) continue;
+    _n.divideScalar(twice);
+    // (the area's gradient at a corner: half the opposite edge, turned in the plane to face away from it)
+    pull[a].addScaledVector(_e1.crossVectors(_n, _e2.subVectors(at[c], at[b])), -0.5);
+    pull[b].addScaledVector(_e1.crossVectors(_n, _e2.subVectors(at[a], at[c])), -0.5);
+    pull[c].addScaledVector(_e1.crossVectors(_n, _e2.subVectors(at[b], at[a])), -0.5);
+  }
+  volume = Math.abs(volume);
+  if (volume < 1e-12) return;
+  const r = Math.cbrt((3 * mesh.volume) / (4 * Math.PI));
+  const pressure = (2 / r) * Math.max(0, 1 + (AIR_HELD * (mesh.volume - volume)) / mesh.volume);
+  const k = (TENSION * dt * 60) / dt; // (the same pull a second, whatever the physics rate)
+  const even = EVEN_OUT * dt * 60;
+  bodies.forEach((b, i) => {
+    if (b.isKinematic()) return;
+    // the film's pull, the air's push (a sixth of the summed doubled areas: its third of each triangle)
+    _g.copy(pull[i]).addScaledVector(out[i], pressure / 6).multiplyScalar(k);
+    // (evened out along the film, not across it)
+    const near = mesh.neighbours[i];
+    _d.set(0, 0, 0);
+    for (const j of near) _d.add(at[j]);
+    _d.divideScalar(near.length).sub(at[i]);
+    _n.copy(out[i]).normalize();
+    _d.addScaledVector(_n, -_d.dot(_n));
+    _g.addScaledVector(_d, even / dt);
+    const v = b.linvel();
+    b.setLinvel({ x: v.x + _g.x, y: v.y + _g.y, z: v.z + _g.z }, false);
+  });
 }
 
 /** The cloth's surface for drawing: its triangles, UVs in metres (each point mapped from the plane its surface faces most). */
@@ -259,10 +325,12 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
   useEffect(() => () => geometry.dispose(), [geometry]);
 
   const soft = material.simulation === 'soft';
+  const film = material.simulation === 'film';
+  const centre = useRef(new THREE.Vector3()); // (a film's: it's drawn round it, for its swirls)
   useEffect(() => {
     const volume = (4 / 3) * Math.PI * mesh.radius ** 3;
-    // (a soft body: the solid's mass shared among its points; cloth: its fabric's)
-    const mass = soft ? (material.density * mesh.volume) / mesh.points.length : MASS_PER_POINT;
+    // (a soft body: the solid's mass shared among its points, a film its air's and soap's; cloth: its fabric's)
+    const mass = soft || film ? (material.density * mesh.volume) / mesh.points.length : MASS_PER_POINT;
     const bodies = mesh.points.map((p) => {
       const body = world.createRigidBody(
         rapier.RigidBodyDesc.dynamic()
@@ -270,7 +338,8 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
           .setLinearDamping(material.damping || (DAMPING[material.simulation] ?? 0.5))
           .lockRotations() // (a point: its spinning would only keep it, and all of it, stirring)
           .setGravityScale(1 - AIR_DENSITY / material.density)
-          .setCanSleep(true),
+          // (not a film: drifting down slower than Rapier's sleep threshold, it would stop dead in mid-air)
+          .setCanSleep(!film),
       );
       world.createCollider(
         rapier.ColliderDesc.ball(mesh.radius)
@@ -282,8 +351,8 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
       );
       return body;
     });
-    // the threads, each as long as it was made
-    mesh.edges.forEach(([a, b], i) => world.createImpulseJoint(rapier.JointData.rope(mesh.rest[i], { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }), bodies[a], bodies[b], true));
+    // the threads, each as long as it was made (a film has none: it flows)
+    if (!film) mesh.edges.forEach(([a, b], i) => world.createImpulseJoint(rapier.JointData.rope(mesh.rest[i], { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }), bodies[a], bodies[b], true));
     const pour = { def, material, radius: mesh.radius, volume: mesh.volume, bodies, meshes: () => [drawn.current] };
     pours.set(def.id, pour);
     fluidGrains.set(def.id, {
@@ -291,7 +360,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
       radius: mesh.radius,
       detail: def.clothDetail ?? detail,
       positions: () => pour.bodies.flatMap((b) => Object.values(b.translation())),
-      surface: () => geometry.clone(),
+      surface: () => (film ? geometry.clone().translate(centre.current.x, centre.current.y, centre.current.z) : geometry.clone()),
     });
     return () => {
       pours.delete(def.id);
@@ -309,6 +378,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
     bodies.forEach((b, i) => at[i].copy(b.translation()));
     const dt = w.timestep;
     settle(bodies, at, 1 - Math.exp(-(SETTLE[material.simulation] ?? 0) * dt), soft ? material.restitution : 0);
+    if (film) return surfaceTension(bodies, at, mesh, dt);
     // the stuffing (cloth): the surface pushed out (each triangle, by its area, along its normal) as far as it's lost volume
     const lost = soft ? 0 : 1 - volumeOf(at, mesh.triangles) / mesh.volume;
     if (lost > 0) {
@@ -354,9 +424,16 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
       return;
     }
     const pos = geometry.getAttribute('position');
+    // (a film drawn round its middle: its swirls are placed from there)
+    const c = centre.current.set(0, 0, 0);
+    if (film) {
+      for (const b of pour.bodies) c.add(b.translation());
+      c.divideScalar(pour.bodies.length);
+      drawn.current?.position.copy(c);
+    }
     pour.bodies.forEach((b, i) => {
       const t = b.translation();
-      pos.setXYZ(i, t.x, t.y, t.z);
+      pos.setXYZ(i, t.x - c.x, t.y - c.y, t.z - c.z);
     });
     pos.needsUpdate = true;
     geometry.computeVertexNormals();
@@ -370,7 +447,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
       userData={{ pourId: def.id }}
       geometry={geometry}
       material={clothLook(material)}
-      castShadow
+      castShadow={material.look.opacity > 0.3}
       receiveShadow
       frustumCulled={false}
       {...handlers}

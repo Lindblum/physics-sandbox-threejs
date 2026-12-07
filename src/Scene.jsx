@@ -9,10 +9,10 @@ import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
 import { XRPanel } from './XRMenuPanel.jsx';
 import { Probes, useControllerGrips } from './Grab.jsx';
-import { SOLID_BACKGROUND } from './menu.js';
+import { SCREEN_STEREO_VIEWS, SOLID_BACKGROUND } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
-import { AirDrag, BounceThreshold, Bubbles, ContactSounds, Disc, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, makeBody, particles, rounded, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
+import { AirDrag, BounceThreshold, Bubbles, ContactSounds, Disc, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
 import { SHAPES, restingPosition, shapeOf, wireOf } from './shapes.js';
 import { AxisGizmo, Stretcher } from './Gizmo.jsx';
 import { materialById, randomMaterial } from './materials.js';
@@ -405,9 +405,7 @@ const toolPointer = (e) => !e.internalPointer || e.pointerType === 'ray';
  * 'random'), transform?, name? }, or null with another tool (or nothing copied).
  */
 function placingSpec(tool, material, clip) {
-  const spec = SHAPES[tool] ? { shape: tool, material } : tool === 'paste' ? clip : null;
-  // (a soap bubble: the ball surface tension makes of it, so its wireframe shows that)
-  return spec && spec.material !== 'random' ? rounded(spec) : spec;
+  return SHAPES[tool] ? { shape: tool, material } : tool === 'paste' ? clip : null;
 }
 
 const _yaw = new THREE.Quaternion();
@@ -642,8 +640,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const holds = useMemo(() => new Holds(registry), [registry]);
   if (import.meta.env.DEV) window.__registry = registry; // (for tests)
   // an object resized with both hands keeps its new size (see Grab.jsx)
-  // (a soap bubble stretched or squashed: surface tension pulls it round again, a ball of its new volume)
-  const onResize = (id, transform) => setBodies((list) => list.map((b) => (b.id === id ? rounded({ ...b, transform }) : b)));
+  const onResize = (id, transform) => setBodies((list) => list.map((b) => (b.id === id ? { ...b, transform } : b)));
   // the shapes' and Paste's wireframes: the mouse's, and each controller's
   const mousePreview = useRef(null);
   const leftPreview = useRef(null);
@@ -701,7 +698,9 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       )}
       <FramePacing seeThrough={false} vsync={state.vsync} />
       <RestoreViewAfterXR />
-      {state.view === 'sbs' && !immersive && <SideBySide />}
+      {SCREEN_STEREO_VIEWS.includes(state.view) && !immersive && (
+        <SideBySide full={state.view === 'sbsFull'} depth={state.stereoDepth} convergence={state.stereoConvergence} />
+      )}
       {phoneStereo && <PhoneStereoXR />}
       {phoneStereo && state.passthrough && (
         <PhoneStereoCameraFeed
@@ -717,7 +716,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         <Disc colliderRef={discCollider} meshRef={discMesh} handlers={discHandlers} />
         <SandboxBodies bodies={bodies} setBodies={setBodies} registry={registry} holds={holds} handlers={handlers} />
         <AirDrag registry={registry} />
-        <Bubbles registry={registry} setBodies={setBodies} holds={holds} />
+        <Bubbles registry={registry} setBodies={setBodies} />
         <BounceThreshold registry={registry} />
         <ContactSounds registry={registry} disc={discCollider} holds={holds} onDeform={onResize} />
         <Fluids

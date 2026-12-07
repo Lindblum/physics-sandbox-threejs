@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { isShell } from './materials.js';
 
 // Things made of grains (liquids, sand: Fluids.jsx; cloth: Cloth.jsx), and
 // holding them. A hand (or the mouse) takes the grains round where it took
@@ -54,7 +55,7 @@ export function takeGrains(id, by, point, quaternion = new THREE.Quaternion()) {
   const pour = pours.get(id);
   if (!pour) return null;
   releaseGrains(by);
-  const reach = pour.material.simulation === 'cloth' || pour.material.simulation === 'soft' ? pour.radius * PATCH : Math.max(HANDFUL, pour.radius * 4);
+  const reach = isShell(pour.material) ? pour.radius * PATCH : Math.max(HANDFUL, pour.radius * 4);
   let taken = pour.bodies
     .filter((b) => !b.isKinematic())
     .map((b) => ({ b, d: _v.copy(b.translation()).distanceTo(point) }))

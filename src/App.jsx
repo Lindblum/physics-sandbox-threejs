@@ -24,6 +24,9 @@ import {
   TOOLS_TOGGLE,
   VIEW_TOGGLE,
   TEXT_SIZE,
+  STEREO_CONVERGENCE,
+  STEREO_DEPTH,
+  SCREEN_STEREO_VIEWS,
   splitLabel,
   XR_VIEWS,
   availableViews,
@@ -51,7 +54,8 @@ import {
 // How the display settings work:
 //   Background (Solid / Skybox / Passthrough): what is behind the disc. Changes live.
 //   View: picks from the views this device supports (see menu.js):
-//     Normal and 3D: SBS (half side-by-side, for 3D TVs) are windowed.
+//     Normal and 3D: SBS (Half, for 3D TVs; Full, for phone viewers like
+//     Cardboard) are windowed; 3D Depth and 3D Convergence set their eyes.
 //     The XR views start a session, only from a tap, as browsers require.
 //
 // XR: HMD Stereo (headsets) starts an AR session where supported (so every
@@ -187,6 +191,22 @@ function loadVSync() {
   }
 }
 
+const STEREO_KEY = 'physics-sandbox.stereo';
+
+/** Display → 3D Depth and 3D Convergence: { stereoDepth, stereoConvergence }. */
+function loadStereo() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(STEREO_KEY)) ?? {};
+  } catch {
+    // (storage blocked or unreadable: the defaults)
+  }
+  return {
+    stereoDepth: snapToSlider(STEREO_DEPTH, saved.stereoDepth),
+    stereoConvergence: snapToSlider(STEREO_CONVERGENCE, saved.stereoConvergence),
+  };
+}
+
 function loadXRResolution() {
   try {
     return snapToSlider(XR_RESOLUTION, JSON.parse(localStorage.getItem(XR_RESOLUTION_KEY)));
@@ -245,7 +265,7 @@ function useViewerState() {
   }, [allowed]);
   const [gravity, setGravity] = useState(true);
   const [background, setBackground] = useState('skybox'); // 'solid' | 'skybox' | 'passthrough'
-  const [screenView, setScreenView] = useState('normal'); // outside XR: 'normal' | 'sbs'
+  const [screenView, setScreenView] = useState('normal'); // outside XR: 'normal' | 'sbs' | 'sbsFull'
   const [phoneStereo, setPhoneStereo] = useState(true); // phone XR: two lens-corrected eyes
   const [handheld, setHandheld] = useState(false); // the motion-sensor view is showing (phones without AR)
   const [paused, setPaused] = useState(false); // the simulation
@@ -307,6 +327,14 @@ function useViewerState() {
       // (not remembered)
     }
   }, [vsync]);
+  const [stereo, setStereo] = useState(loadStereo); // { stereoDepth, stereoConvergence }
+  useEffect(() => {
+    try {
+      localStorage.setItem(STEREO_KEY, JSON.stringify(stereo));
+    } catch {
+      // (not remembered)
+    }
+  }, [stereo]);
   const [xrResolution, setXRResolution] = useState(loadXRResolution);
   const [xrResolutionActive, setXRResolutionActive] = useState(null); // the XR session's own (fixed when it starts), while in one
   useEffect(() => {
@@ -397,6 +425,8 @@ function useViewerState() {
       toggleControllerGuide: () => setAccessibility((a) => ({ ...a, controllerGuide: !a.controllerGuide })),
       setXRResolution: (v) => setXRResolution(snapToSlider(XR_RESOLUTION, v)),
       toggleVSync: () => setVSync((v) => !v),
+      setStereoDepth: (v) => setStereo((s) => ({ ...s, stereoDepth: snapToSlider(STEREO_DEPTH, v) })),
+      setStereoConvergence: (v) => setStereo((s) => ({ ...s, stereoConvergence: snapToSlider(STEREO_CONVERGENCE, v) })),
       setXRResolutionActive,
       setKeepXRPose,
     }),
@@ -427,6 +457,7 @@ function useViewerState() {
     groups,
     dropdowns,
     ...accessibility,
+    ...stereo,
     textSizeDragged,
     vsync,
     xrResolution,
@@ -531,7 +562,7 @@ function MenuList({ items, onSelect }) {
       // a slider: its button's look, the track beneath the label when there's no room beside it
       const { min, max, step, value } = item.slider;
       return (
-        <label key={item.id} className="menu-btn menu-slider" title={item.title}>
+        <label key={item.id} className={`menu-btn menu-slider${item.disabled ? ' disabled' : ''}`} title={item.title}>
           <Icon name={item.icon} />
           <Label text={item.label} />
           <input
@@ -540,6 +571,7 @@ function MenuList({ items, onSelect }) {
             max={max}
             step={step}
             value={value}
+            disabled={item.disabled}
             aria-label={splitLabel(item.label).name}
             onChange={(e) => onSelect(slideId(item.id, Number(e.target.value)))}
             onPointerUp={() => onSelect(slideEndId(item.id))}
@@ -640,8 +672,10 @@ function XROverlay({ children }) {
 /**
  * The windowed panels: draws the panels' template (menu.js optionsPanel,
  * viewPanel; see XRMenuPanel for XR), stacked in the top-left corner.
- * In 3D: SBS each eye gets its own copy, squeezed into its half like the
- * scene, so the display stretches both back into one panel at screen depth.
+ * In 3D: SBS each eye gets its own copy in its half: in Half squeezed like
+ * the scene, so the display stretches both back into one panel at screen
+ * depth; in Full as it is, cut off at the half's edge.
+ * `sbs`: null, 'half' or 'full'.
  * `resizable`: a handle at the bottom-right corner sets its width and the
  * height it may grow to (double-click it to fit the buttons again).
  * `panels`: the template's panels, Options first; `onSelect(id)` for their
@@ -708,11 +742,11 @@ function Hud({ panels, right, onSelect, error, sbs, resizable }) {
     );
   return (
     // one element around both copies: a click in either is inside the menu
-    <div className="sbs-eyes" ref={panel}>
+    <div className={`sbs-eyes ${sbs}`} ref={panel}>
       {[0, 1].map((eye) => (
         <div key={eye} className="sbs-eye" aria-hidden={eye === 1 || undefined}>
-          <HudPanel {...panelProps} stretch={2} />
-          {rightProps && <HudPanel {...rightProps} stretch={2} />}
+          <HudPanel {...panelProps} stretch={sbs === 'half' ? 2 : 1} />
+          {rightProps && <HudPanel {...rightProps} stretch={sbs === 'half' ? 2 : 1} />}
         </div>
       ))}
     </div>
@@ -1020,6 +1054,8 @@ export default function App() {
     else if (id === 'vibration') actions.setVibration(value);
     else if (['physicsRate', 'grainDetail', 'clothDetail', 'liquidDetail'].includes(id)) actions.setDetail(id, value);
     else if (id === 'xrResolution') actions.setXRResolution(value);
+    else if (id === 'stereoDepth') actions.setStereoDepth(value);
+    else if (id === 'stereoConvergence') actions.setStereoConvergence(value);
   };
   const choose = (id, value) => {
     if (id === 'tool') actions.setTool(value);
@@ -1093,7 +1129,7 @@ export default function App() {
           </XROverlay>
         )
       ) : (
-        <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={state.view === 'sbs'} resizable />
+        <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
       )}
     </>
   );

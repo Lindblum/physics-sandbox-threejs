@@ -36,8 +36,10 @@
 //   simulation, grain_count, sim_cohesion, sim_viscosity   made of many grains, not one solid
 //                            (see Fluids.jsx): liquid (droplets that cling together, by
 //                            sim_cohesion m/s², and drag on each other, by sim_viscosity 0 to 1),
-//                            granular (sand), cloth (a stuffed shell of points held by threads)
-//                            or soft (a shell that dents and springs back: see Cloth.jsx);
+//                            granular (sand), cloth (a stuffed shell of points held by threads),
+//                            soft (a shell that dents and springs back: see Cloth.jsx) or film
+//                            (a soap bubble: a shell of points that surface tension pulls round,
+//                            the air inside keeping its volume; Physics → Allow Soft Bodies);
 //                            about grain_count in a 10 cm cube's worth (cloth: in its sheet)
 //   particles, particle_rate, impact_particles   the particles it gives off all the time, how many
 //                            (× the preset's), and where struck (see particles.js)
@@ -48,8 +50,6 @@
 //   bubble_safe              yes: a soap bubble touches it without bursting: wet things (its film just
 //                            joins them) and soft fibres (it bounces on wool); other bubbles too, which
 //                            it sticks to
-//   spherical                yes: surface tension pulls it round, whatever shape it's made or stretched
-//                            into (a ball of the same volume: see shapes.js asSphere)
 //   the rest                 for simulations to come (heat, melting, fluids, sound in it)
 
 import table from './materials.csv?raw';
@@ -117,7 +117,6 @@ function material(row) {
     shader: row.shader ?? null,
     pops: row.pops === 'yes',
     bubbleSafe: row.bubble_safe === 'yes',
-    spherical: row.spherical === 'yes',
     light: n(row.light_cd, 0),
     luster: row.luster,
     look: {
@@ -178,16 +177,18 @@ export const STARTING_MATERIALS = ['wood', 'steel', 'rubber', 'ice', 'glass', 'g
  * toggles (they can cost a lot): 'soft', 'cloth', 'fluid' (a liquid of
  * droplets), 'grains' (sand: hundreds of small colliding bodies), 'particle'
  * (a gas or plasma giving off a stream of sprites, which don't collide),
- * 'jiggle' (a rigid body that wobbles), or null.
+ * 'jiggle' (a rigid body that wobbles), or null. A soap bubble's film counts as soft.
  */
 export function materialKind(m) {
-  if (m.simulation === 'soft') return 'soft';
+  if (m.simulation === 'soft' || m.simulation === 'film') return 'soft';
   if (m.simulation === 'granular') return 'grains';
   if ((m.state === 'gas' || m.state === 'plasma') && m.particles) return 'particle';
   if (m.simulation === 'cloth') return 'cloth';
   if (m.simulation === 'liquid') return 'fluid';
   return m.jiggle > 0 ? 'jiggle' : null;
 }
+/** Whether `m` is simulated as a shell of points (see Cloth.jsx): cloth, a soft body or a soap film. */
+export const isShell = (m) => m.simulation === 'cloth' || m.simulation === 'soft' || m.simulation === 'film';
 /** Whether `m` may be made: `allowed` is { soft, jiggle, fluid, cloth, grains, particle }, each true unless switched off. */
 export const isAllowed = (m, allowed = {}) => allowed[materialKind(m)] !== false;
 

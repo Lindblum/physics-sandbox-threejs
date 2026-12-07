@@ -4,7 +4,7 @@ import { useBeforePhysicsStep, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { MarchingCubes } from 'three/examples/jsm/objects/MarchingCubes.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { AIR_DENSITY, materialById } from './materials.js';
+import { AIR_DENSITY, isShell, materialById } from './materials.js';
 import { shapeOf } from './shapes.js';
 import { GROUPS, lookMaterial, lookOf, onLooksChanged } from './Physics.jsx';
 import { ClothSheet } from './Cloth.jsx';
@@ -367,7 +367,7 @@ export function Fluids({ bodies, setBodies, onClick, smooth, grabs, pointed, res
   return bodies.map((def) => {
     if (!def.fluid) return null;
     const material = materialById(def.material);
-    if (material.simulation === 'cloth' || material.simulation === 'soft')
+    if (isShell(material))
       return (
         <ClothSheet key={def.id} def={def} material={material} fluidGrains={fluidGrains} setBodies={setBodies} onClick={onClick} grabs={grabs} pointed={pointed} detail={clothDetail} />
       );

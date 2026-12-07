@@ -13,8 +13,8 @@ import {
   useRapier,
 } from '@react-three/rapier';
 import * as THREE from 'three';
-import { AIR_DENSITY, DISC_MATERIAL, STARTING_MATERIALS, materialById } from './materials.js';
-import { CUBE_SIZE, CYLINDER, SPHERE_RADIUS, asSphere, shapeOf, transformedShape, uniformScale } from './shapes.js';
+import { AIR_DENSITY, DISC_MATERIAL, STARTING_MATERIALS, isShell, materialById } from './materials.js';
+import { CUBE_SIZE, CYLINDER, SPHERE_RADIUS, shapeOf, transformedShape, uniformScale } from './shapes.js';
 import { pulseHand } from './grip.js';
 import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
@@ -37,9 +37,10 @@ export { CUBE_SIZE, SPHERE_RADIUS };
 // slide on each other they sound like what they're made of (see sound.js), and
 // some throw up particles (see particles.js); some give them off all the time,
 // some glow and light what's around them, some wobble when struck. A soap
-// bubble is a ball whatever shape it's made (surface tension), barely heavier
-// than the air, so it drifts slowly down on a light breeze, and it bursts at
-// the first touch of anything (see Bubbles).
+// bubble is a film of points (Cloth.jsx) that surface tension pulls round
+// whatever shape it's blown in, barely heavier than the air, so it drifts
+// slowly down on a light breeze, and it bursts at the first touch of anything
+// but wet things, wool and fabric (see Bubbles).
 //
 // An object held (by a grip, or dragged with the Select tool) is kinematic: it
 // goes where the hand puts it, shoving others aside, and let go it carries on
@@ -73,23 +74,13 @@ let nextId = 1;
  * A new object: { id, shape (see shapes.js), material (id), position,
  * rotation (Euler XYZ), start (one of the first ten), linvel?, angvel?,
  * transform? (a 3×3 matrix, column-major, on the shape's own space: it's been
- * resized or stretched, see Grab.jsx) }. Of a spherical material (a soap
- * bubble), a ball of the same volume, whatever shape was asked for.
+ * resized or stretched, see Grab.jsx) }.
  */
 export function makeBody(shape, material, position, rotation = [0, Math.random() * Math.PI * 2, 0], start = false, motion = {}) {
   const m = materialById(material);
   // (a material made of grains, a soft body or cloth is always simulated so: see Fluids.jsx)
   const fluid = m.simulation ? { fluid: true } : {};
-  const def = { id: nextId++, shape, material, position, rotation, start, ...fluid, ...motion };
-  return m.spherical ? rounded(def) : def;
-}
-
-/** Object `def`, of a spherical material (a soap bubble), pulled round: a ball of its volume (others as they are). */
-export function rounded(def) {
-  if (!materialById(def.material).spherical) return def;
-  const { shape, transform } = asSphere(def.shape, def.transform);
-  const { transform: _, ...rest } = def;
-  return { ...rest, shape, ...(transform && { transform }) };
+  return { id: nextId++, shape, material, position, rotation, start, ...fluid, ...motion };
 }
 
 /** The first ten: a cube of each starting material, at random places on the disc, apart from each other. */
@@ -436,7 +427,7 @@ export function Disc({ onClick, colliderRef, meshRef, handlers }) {
 /** A shape's collider(s), resized by `transform` if it has one, with `surface`'s friction, bounce and density (`ref`: the first). */
 function Colliders({ shape, transform, surface }) {
   const hulls = (pieces) => pieces.map((points, i) => <ConvexHullCollider key={i} args={[points]} {...surface} ref={i === 0 ? surface.ref : undefined} />);
-  // (a ball only made bigger or smaller, a soap bubble's say: still a true ball)
+  // (a ball only made bigger or smaller: still a true ball)
   const scale = shape.id === 'sphere' && transform ? uniformScale(transform) : null;
   if (scale) return <BallCollider args={[SPHERE_RADIUS * scale]} {...surface} />;
   if (transform) return hulls(transformedShape(shape.id, transform).pieces);
@@ -501,8 +492,6 @@ function SandboxBody({ def, registry, handlers }) {
       gravityScale={material.gravityScale ?? 1 - AIR_DENSITY / material.density}
       linearDamping={material.damping}
       angularDamping={material.damping}
-      // (not a soap bubble: drifting down slower than Rapier's sleep threshold, it would stop dead in mid-air)
-      canSleep={!material.pops}
     >
       <Colliders shape={shape} transform={def.transform} surface={surface} />
       <mesh
@@ -603,87 +592,98 @@ const BREEZE = 0.12; // m/s²: the air's gentle stirring, which carries them abo
 // what one is next to as it's made (resting on it, or a hair above, settling onto it slowly at its
 // slight weight) doesn't burst it, until it's moved clear of it
 const BUBBLE_BORN_S = 0.1;
-const BUBBLE_BOND_BREAK_M = 0.015; // two bubbles stuck together come apart pulled this far out of place
-const _breeze = new THREE.Vector3();
+const BUBBLE_BOND_BREAK_M = 0.015; // two bubbles stuck together come apart where pulled this much further apart than they met
+const BUBBLE_BOND_PULL = 0.3; // each step, a stretched bond's points pulled back together this much of the way
 const BUBBLE_FILM = { pops: true, bubbleSafe: true }; // what a burst bubble's leftovers count as, for a moment
+const _breeze = new THREE.Vector3();
+const _gap = new THREE.Vector3();
 
 /**
- * The soap bubbles (materials that `pops`): before each step a light, slowly
- * changing breeze nudges each one in the air (its own, by its id), and after
- * it, any one touching something it wasn't touching when made bursts, unless
- * that's bubble_safe (wet things, soft fibres, other bubbles: see
- * materials.js). One made resting on something sits there, till it's moved
- * off. Burst, it's gone, its film flung out as a spray of droplets, with a pop
- * (and a buzz in a hand holding it). Two bubbles that touch stick together
- * where they meet, as foam does, and come apart only pulled. `setBodies`
- * updates the list; `holds`: who holds what.
+ * The soap bubbles (materials that `pops`: films of points, see Cloth.jsx):
+ * before each step a light, slowly changing breeze nudges each one in the air
+ * (its own, by its id), and after it, any one whose film touches something it
+ * wasn't touching when made bursts, unless that's bubble_safe (wet things,
+ * soft fibres, other bubbles: see materials.js). One made resting on something
+ * sits there, till it's moved off. Burst, it's gone, its film flung out as a
+ * spray of droplets, with a pop (and a buzz in a hand holding it). Two bubbles
+ * that touch stick together where they meet, as foam does, and come apart only
+ * pulled. `registry`: the objects (what a film touches); `setBodies` updates
+ * the list.
  */
-export function Bubbles({ registry, setBodies, holds }) {
-  const { world, rapier } = useRapier();
+export function Bubbles({ registry, setBodies }) {
+  const { world } = useRapier();
   const clock = useRef(0);
-  const bonds = useMemo(() => new Map(), []); // "id:id" -> { joint, b1, b2, a1, a2 }
+  const films = useMemo(() => new Map(), []); // a bubble's id -> { age, touched (collider handles), resting }
+  const bonds = useMemo(() => new Map(), []); // "handle:handle" (two films' points) -> { b1, b2, rest }
   const burst = useMemo(() => new Map(), []); // a burst bubble's collider handle -> when (s): still a bubble, so what it was stuck to doesn't burst on what's left of it
   useBeforePhysicsStep((w) => {
     clock.current += w.timestep;
     const t = clock.current;
-    for (const e of registry.values()) {
-      const b = e.body.current;
+    const dt = w.timestep;
+    for (const [id, pour] of pours) {
+      const film = films.get(id);
       // (only in the air: not one sitting where it was made, or on something wet, which stays there till something moves it)
-      if (!e.material.pops || !b?.isDynamic() || b.isSleeping() || e.film?.touched.size || e.film?.resting) continue;
-      const k = e.def.id * 1.618;
-      _breeze
-        .set(Math.sin(t * 0.7 + k) + 0.5 * Math.sin(t * 1.9 + k * 2.1), 0.6 * Math.sin(t * 0.5 + k * 0.7), Math.cos(t * 0.8 + k * 1.7) + 0.5 * Math.sin(t * 1.3 + k))
-        .multiplyScalar(BREEZE * b.mass() * w.timestep);
-      b.applyImpulse(_breeze, false);
+      if (!pour.material.pops || film?.touched.size || film?.resting) continue;
+      const k = id * 1.618;
+      _breeze.set(Math.sin(t * 0.7 + k) + 0.5 * Math.sin(t * 1.9 + k * 2.1), 0.6 * Math.sin(t * 0.5 + k * 0.7), Math.cos(t * 0.8 + k * 1.7) + 0.5 * Math.sin(t * 1.3 + k));
+      _breeze.multiplyScalar(BREEZE * dt);
+      for (const b of pour.bodies) if (!b.isKinematic()) b.applyImpulse(_v.copy(_breeze).multiplyScalar(b.mass()), false);
+    }
+    // bubbles stuck together: each pair of points that met held about as far apart as they were, till pulled too far (or one's gone)
+    for (const [key, bond] of bonds) {
+      if (!world.bodies.contains(bond.b1.handle) || !world.bodies.contains(bond.b2.handle)) {
+        bonds.delete(key);
+        continue;
+      }
+      _gap.copy(bond.b2.translation()).sub(bond.b1.translation());
+      const d = _gap.length();
+      const over = d - bond.rest;
+      if (over > BUBBLE_BOND_BREAK_M) bonds.delete(key);
+      if (over <= 0 || over > BUBBLE_BOND_BREAK_M) continue;
+      _gap.multiplyScalar((0.5 * BUBBLE_BOND_PULL * over) / d / dt);
+      for (const [b, sign] of [
+        [bond.b1, 1],
+        [bond.b2, -1],
+      ]) {
+        if (b.isKinematic()) continue;
+        const v = b.linvel();
+        b.setLinvel({ x: v.x + _gap.x * sign, y: v.y + _gap.y * sign, z: v.z + _gap.z * sign }, true);
+      }
     }
   });
   useAfterPhysicsStep((w) => {
-    // bubbles stuck together: apart once pulled far enough (or one's gone)
-    for (const [key, bond] of bonds) {
-      const gone = !world.bodies.contains(bond.b1.handle) || !world.bodies.contains(bond.b2.handle) || !world.impulseJoints.contains(bond.joint.handle);
-      if (!gone) {
-        _p1.copy(bond.a1).applyQuaternion(_qa.copy(bond.b1.rotation())).add(bond.b1.translation());
-        _p2.copy(bond.a2).applyQuaternion(_qb.copy(bond.b2.rotation())).add(bond.b2.translation());
-        if (_p1.distanceTo(_p2) < BUBBLE_BOND_BREAK_M) continue;
-        world.removeImpulseJoint(bond.joint, true);
-      }
-      bonds.delete(key);
-    }
-    // what each collider is: { id, material } (objects, and the grains of liquids, sand, cloth and soft bodies; the disc isn't here, and bursts them)
+    // what each collider is: { id, material, body? } (objects, and the points and grains of everything made of them; the disc isn't here, and bursts them)
     const whose = new Map();
     for (const e of registry.values()) {
       const b = e.body.current;
-      if (b) for (let i = 0; i < b.numColliders(); i++) whose.set(b.collider(i).handle, { id: e.def.id, material: e.material, body: b });
+      if (b) for (let i = 0; i < b.numColliders(); i++) whose.set(b.collider(i).handle, { id: e.def.id, material: e.material });
     }
-    for (const pour of pours.values()) for (const g of pour.bodies) for (let i = 0; i < g.numColliders(); i++) whose.set(g.collider(i).handle, { material: pour.material });
+    for (const [id, pour] of pours) for (const g of pour.bodies) for (let i = 0; i < g.numColliders(); i++) whose.set(g.collider(i).handle, { id, material: pour.material, body: g });
     for (const [h, when] of burst) {
       if (clock.current - when > 1) burst.delete(h);
       else if (!whose.has(h)) whose.set(h, { material: BUBBLE_FILM });
     }
+    for (const id of films.keys()) if (!pours.has(id)) films.delete(id);
     let popped = null;
-    for (const [id, e] of registry) {
-      const b = e.body.current;
-      if (!e.material.pops || !b) continue;
+    for (const [id, pour] of pours) {
+      if (!pour.material.pops) continue;
       // what it's next to (their bounds overlap), and of those what it touches (any part of anything: the disc, objects, grains)
       const near = new Set();
       const touching = new Set();
       let onSomething = false; // (touching something other than bubbles)
-      for (let i = 0; i < b.numColliders(); i++) {
-        const c = b.collider(i);
+      for (const b of pour.bodies) {
+        const c = b.collider(0);
+        if (!c?.isEnabled()) continue;
         world.contactPairsWith(c, (other) => {
+          const it = whose.get(other.handle);
+          if (it?.id === id) return; // (its own film)
           near.add(other.handle);
           world.contactPair(c, other, (manifold) => {
             if (!manifold.numSolverContacts()) return;
-            const it = whose.get(other.handle);
-            // another bubble: they stick together where they meet (each pair once)
-            if (it?.material.pops && it.body && id < it.id && !bonds.has(`${id}:${it.id}`)) {
-              const p = manifold.solverContactPoint(0);
-              _a.set(p.x, p.y, p.z);
-              const a1 = localPoint(b, _a);
-              const a2 = localPoint(it.body, _a);
-              const turn = _qa.copy(b.rotation()).premultiply(_qb.copy(it.body.rotation()).invert()).clone();
-              const joint = world.createImpulseJoint(rapier.JointData.fixed(a1, { x: 0, y: 0, z: 0, w: 1 }, a2, turn), b, it.body, true);
-              bonds.set(`${id}:${it.id}`, { joint, b1: b, b2: it.body, a1, a2 });
+            // another bubble: they stick together where they meet (each pair of points once)
+            if (it?.material.pops && it.body && id < it.id) {
+              const key = `${c.handle}:${other.handle}`;
+              if (!bonds.has(key)) bonds.set(key, { b1: b, b2: it.body, rest: _gap.copy(b.translation()).distanceTo(it.body.translation()) });
             }
             // (wet things, soft fibres and bubbles don't burst it)
             if (!it?.material.bubbleSafe) touching.add(other.handle);
@@ -691,7 +691,8 @@ export function Bubbles({ registry, setBodies, holds }) {
           });
         });
       }
-      const film = (e.film ??= { age: 0, touched: new Set() });
+      if (!films.has(id)) films.set(id, { age: 0, touched: new Set(), resting: false });
+      const film = films.get(id);
       film.age += w.timestep;
       if (film.age <= BUBBLE_BORN_S) {
         for (const h of near) film.touched.add(h);
@@ -699,29 +700,28 @@ export function Bubbles({ registry, setBodies, holds }) {
       }
       // (what it was made next to no longer counts once it's moved clear of it)
       for (const h of film.touched) if (!near.has(h)) film.touched.delete(h);
-      if ([...touching].some((h) => !film.touched.has(h))) (popped ??= new Map()).set(id, e);
+      if ([...touching].some((h) => !film.touched.has(h))) (popped ??= new Set()).add(id);
       // (resting on something it doesn't burst on, wet ice say: it stays there, the breeze doesn't slide it off)
       film.resting = onSomething;
     }
     if (!popped) return;
-    for (const [id, e] of popped) {
-      const b = e.body.current;
-      // (gone at once, for the physics too: till React takes its body away, a bubble stuck to it would touch what's left and burst)
-      for (let i = 0; i < b.numColliders(); i++) {
-        b.collider(i).setEnabled(false);
-        burst.set(b.collider(i).handle, clock.current);
-      }
-      for (const [key, bond] of bonds)
-        if (bond.b1 === b || bond.b2 === b) {
-          if (world.impulseJoints.contains(bond.joint.handle)) world.removeImpulseJoint(bond.joint, true);
-          bonds.delete(key);
+    for (const id of popped) {
+      const pour = pours.get(id);
+      // (gone at once, for the physics too: till React takes its points away, a bubble stuck to it would touch what's left and burst)
+      for (const b of pour.bodies)
+        for (let i = 0; i < b.numColliders(); i++) {
+          b.collider(i).setEnabled(false);
+          burst.set(b.collider(i).handle, clock.current);
         }
-      const at = _v.copy(b.translation());
-      const radius = e.measure.radius;
+      const gone = new Set(pour.bodies);
+      for (const [key, bond] of bonds) if (gone.has(bond.b1) || gone.has(bond.b2)) bonds.delete(key);
+      const at = pourCentre(id, _v);
+      const radius = Math.cbrt((3 * pour.volume) / (4 * Math.PI));
       particles.pop(at, radius);
       pop(at, radius * 2);
-      for (const hand of holds.handsOf(id)) pulseHand(hand, 0.25, 15);
-      registry.delete(id); // (not again next step, before React catches up)
+      for (const [by, hold] of grainHolds) if (hold.id === id && (by === 'left' || by === 'right')) pulseHand(by, 0.25, 15);
+      pours.delete(id); // (not again next step, before React catches up)
+      films.delete(id);
     }
     setBodies((list) => list.filter((d) => !popped.has(d.id)));
   });
@@ -1068,8 +1068,7 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
     // soft bodies and cloth: what their points touch (but each other), as one object, all its points' pushes together
     const points = new Map(); // a point's collider handle -> its object's side
     for (const [id, pour] of pours) {
-      const sim = pour.material.simulation;
-      if ((sim !== 'soft' && sim !== 'cloth') || pour.bodies.every((b) => b.isSleeping())) continue;
+      if (!isShell(pour.material) || pour.bodies.every((b) => b.isSleeping())) continue;
       const mass = pourMass(id);
       const side = { key: `s${id}`, material: pour.material, size: Math.cbrt(pour.volume ?? mass / pour.material.density), mass };
       for (const b of pour.bodies) points.set(b.collider(0).handle, side);
