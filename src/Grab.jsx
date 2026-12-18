@@ -7,10 +7,11 @@ import { distanceOutside as shapeDistance, restingPosition, shapeOf } from './sh
 import { aboveFloor, transformMatrix } from './Physics.jsx';
 import { grainHolds, grainMeshes, grainsNear, moveGrains, releaseGrains, takeGrains } from './grains.js';
 import { playTick } from './sound.js';
+import { createTouchBallMaterial } from './touchBall.js';
 
 // Touch controller grips: the objects, and the XR panels, as in grid-game-threejs.
 //
-// Each controller has a probe, as in xr-music-threejs: a 2 cm orange ball 5 cm
+// Each controller has a probe, grid-game-threejs's touch ball (touchBall.js): a 2 cm ball of bluish energy 5 cm
 // in front of it (see controllerTip). A grip pressed while the probe touches
 // an object picks it up; otherwise, a grip pressed while the controller points
 // at a panel takes the panel, and pointed at an object, picks that up from
@@ -44,9 +45,9 @@ import { playTick } from './sound.js';
 // (left and right set a slider), A / X presses the one lit, B / Y goes up a
 // level (closes the dropdown or group it's in). Each step ticks. Pressed in
 // (L3 / R3), a stick works the panels docked on its controller from anywhere
-// (its probe turns blue); pressed again, back to flying.
+// (its probe turns orange); pressed again, back to flying.
 //
-// With a shape tool (or Paste) in hand, each controller shows a wireframe of
+// With Add Model (or Paste) in hand, each controller shows a wireframe of
 // what it would make: on the surface its ray points at (turned the way it
 // points), or, pointing at nothing, round its probe (turned as the hand is).
 // Its trigger makes it there.
@@ -80,7 +81,6 @@ export const PROBE_RADIUS = 0.01; // m: the probe's, 2 cm across
 const PROBE_TIP = new THREE.Vector3(0, 0, -0.05); // its centre, in target-ray space: 5 cm out in front
 const PROBE_REACH = 0.01; // m: a probe this near an object (beyond touching it) can take it
 const RAY_REACH = 10; // m: a grip takes an object pointed at this far away at most
-export const PROBE_COLOR = '#d9642b'; // xr-music-threejs's picks' orange
 
 const BUZZ_STRENGTH = 0.08;
 const BUZZ_MS = 60;
@@ -122,7 +122,6 @@ const TURN_SPEED = 1.5; // rad/s at full tilt
 const MENU_SCROLL_SPEED = 1400; // canvas px a second at full tilt: a pointing controller's stick scrolling the panel
 const MENU_TILT = 0.6; // a stick tilted this far steps through a panel...
 const MENU_REPEAT = [0.4, 0.12]; // ...again after this long held, then this often
-export const PROBE_MENU_COLOR = '#3a8dde'; // a probe whose stick works the panels
 const SCALE_JOIN_S = 0.3; // the second grip this soon after the first, which took an object it pointed at, still scales (and drops it)
 // resizing an object with both hands
 const RESIZE = { min: 0.2, max: 10 }; // how much smaller or bigger than made (on average) an object gets
@@ -188,7 +187,7 @@ function distanceOutside(entry, p) {
  * `textSize`: Accessibility → Text Size (the panels that much bigger);
  * `onScale(scale)`: the scene scale changed (both grips in mid-air);
  * `onResize(id, transform)`: an object was resized with both hands (its new 3×3, see Physics.jsx makeBody);
- * `placing`: a ref to what a shape tool or Paste would make (Scene.jsx
+ * `placing`: a ref to what Add Model or Paste would make (Scene.jsx
  * placingSpec, or null), `onPlace(spec, position, quaternion)` makes it,
  * `surfaces()` the meshes it can rest on, `previews` { left, right } refs to
  * the controllers' wireframes of it; `menus`: a ref to the panels' templates
@@ -749,7 +748,7 @@ export function useControllerGrips({
       g.zone = zone;
     }
 
-    // a shape tool or Paste: each controller's wireframe of what it would make, and its trigger making it
+    // Add Model or Paste: each controller's wireframe of what it would make, and its trigger making it
     const spec = placing?.current;
     // (none while anything's held, resized or scaled)
     const busy = HANDS.some((h) => grabs.current[h] && grabs.current[h].target !== 'none') || Boolean(resizing.current || scaling.current);
@@ -834,7 +833,7 @@ export function useControllerGrips({
         buzz(hand, menuMode.current[hand] ? PULSE.dock : PULSE.detach);
       }
       const probe = probes[hand]?.current;
-      probe?.material.color.set(menuMode.current[hand] ? PROBE_MENU_COLOR : PROBE_COLOR);
+      if (probe) probe.material.uniforms.uMenu.value = menuMode.current[hand] ? 1 : 0;
       const aimed = stepping[hand] ?? null; // (the panel another controller points at)
       if (!c || holding.current[hand] || pointing[hand] || (!menuMode.current[hand] && !aimed)) {
         focus.current[hand] = null;
@@ -953,6 +952,10 @@ export function useControllerGrips({
       }
       touching.current[hand] = touched;
     }
+    for (const hand of HANDS) {
+      const u = probes[hand]?.current?.material.uniforms;
+      if (u) u.uHot.value = touching.current[hand] != null ? 1 : 0;
+    }
 
     // the panels not held: docked ones stacked on their controller, or at home without controllers
     const gaze = !controllers.left && !controllers.right;
@@ -1008,12 +1011,13 @@ export function useControllerGrips({
   return holding;
 }
 
-/** Each controller's probe, a 2 cm orange ball; placed (in the XR origin, its parent) by useControllerGrips. */
+/** Each controller's probe, a 2 cm touch ball; placed (in the XR origin, its parent) by useControllerGrips. */
 export function Probes({ probes }) {
+  // grid-game-threejs's touch balls: bluish energy (orange while its stick works the panels), brighter on what it could take
+  const materials = useMemo(() => Object.fromEntries(HANDS.map((hand) => [hand, createTouchBallMaterial()])), []);
   return HANDS.map((hand) => (
-    <mesh key={hand} ref={probes[hand]} visible={false} raycast={() => null}>
-      <sphereGeometry args={[PROBE_RADIUS, 16, 12]} />
-      <meshStandardMaterial color={PROBE_COLOR} roughness={0.3} />
+    <mesh key={hand} ref={probes[hand]} visible={false} raycast={() => null} material={materials[hand]} renderOrder={6}>
+      <sphereGeometry args={[PROBE_RADIUS, 24, 16]} />
     </mesh>
   ));
 }

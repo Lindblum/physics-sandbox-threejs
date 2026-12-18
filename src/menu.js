@@ -20,17 +20,46 @@ export const TOOLS_TOGGLE = 'tools:toggle';
 export const SCALE_RESET = 'scale:reset';
 
 /**
- * The tools, in the Tools dropdown: Select picks objects up; Copy takes an
- * object (its shape, material and size), Paste makes another like it, Delete
- * takes one away; each shape (see shapes.js) makes one where you click.
+ * The tools, in the Tool dropdown: Select picks objects up; Add Model makes
+ * one of the Model dropdown's shapes where you click (its wireframe showing
+ * where, before); Copy takes an object (its shape, material and size), Paste
+ * makes another like it, Delete takes one away; Set Color paints one the colour chosen in Edit → Color;
+ * Set Material makes one again of the material chosen in Edit → Material.
  */
 export const TOOLS = [
   { value: 'select', label: 'Select', icon: 'select' },
+  { value: 'add', label: 'Add Model', icon: 'add' },
   { value: 'copy', label: 'Copy', icon: 'copy' },
   { value: 'paste', label: 'Paste', icon: 'paste' },
   { value: 'delete', label: 'Delete', icon: 'delete' },
-  ...Object.values(SHAPES).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` })),
+  { value: 'color', label: 'Set Color', icon: 'color' },
+  { value: 'setMaterial', label: 'Set Material', icon: 'material' },
 ];
+
+/** The Color tool's colour to begin with. */
+export const PAINT_COLOR = '#ff8c1a';
+/** A colour picker's id, as in archery-threejs: "color:<id>=<#rrggbb>". */
+export const COLOR_PREFIX = 'color:';
+export const colorId = (id, value) => `${COLOR_PREFIX}${id}=${value}`;
+export function parseColor(id) {
+  if (!id.startsWith(COLOR_PREFIX)) return null;
+  const [name, value] = id.slice(COLOR_PREFIX.length).split('=');
+  return /^#[0-9a-f]{6}$/i.test(value) ? { id: name, value: value.toLowerCase() } : null;
+}
+
+/** The Model dropdown's built-in choices: the shapes (see shapes.js), what Add Model makes. */
+export const MODELS = Object.values(SHAPES).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` }));
+/** Model's dropdowns: the curved shapes, the rest (polyhedra), and the models imported. */
+const CURVED = ['sphere', 'cylinder', 'torus', 'hollowHemisphere'];
+export const MODEL_LISTS = [
+  { id: 'modelPolyhedral', name: 'Polyhedral', icon: 'shape' },
+  { id: 'modelCurved', name: 'Curved', icon: 'sphere' },
+  { id: 'modelImported', name: 'Imported', icon: 'imported' },
+];
+/** Model → Import…: its button's id. Pressed, it asks for a 3D file (imports.js). */
+export const IMPORT_MODEL = 'import';
+/** An imported model's X: "unimport:<id>" takes it out of the list and the cache. */
+export const UNIMPORT_PREFIX = 'unimport:';
 
 /**
  * The scene scale as shown, as a ratio (as in earth-threejs): "1:1" is real
@@ -47,6 +76,27 @@ export const MATERIAL_CHOICES = [
   { value: 'random', label: 'Random' },
   ...MATERIALS.map((m) => ({ value: m.id, label: m.name, material: m })).sort((a, b) => a.label.localeCompare(b.label)),
 ];
+
+/**
+ * Edit → Material's dropdowns, a kind of material each, simplest first: { id, name, icon, has(m) },
+ * each listing its materials alphabetically. A material is in the first whose `has` takes it.
+ */
+export const MATERIAL_LISTS = [
+  { id: 'materialGases', name: 'Gases & Plasma', icon: 'particle', has: (m) => m.state === 'gas' || m.state === 'plasma' },
+  { id: 'materialLiquids', name: 'Liquids', icon: 'fluid', has: (m) => materialKind(m) === 'fluid' || (m.state === 'liquid' && !m.simulation) },
+  { id: 'materialRigid', name: 'Rigid', icon: 'shape', has: (m) => materialKind(m) === null },
+  { id: 'materialJiggle', name: 'Jiggle', icon: 'jiggle', has: (m) => materialKind(m) === 'jiggle' },
+  { id: 'materialSoft', name: 'Soft', icon: 'soft', has: (m) => materialKind(m) === 'soft' },
+  { id: 'materialCloth', name: 'Cloth', icon: 'cloth', has: (m) => materialKind(m) === 'cloth' },
+  { id: 'materialGrains', name: 'Grains', icon: 'grains', has: (m) => materialKind(m) === 'grains' },
+];
+// (shown simplest first; matched with the gases and liquids first, so lava and air aren't Rigid)
+const MATERIAL_ORDER = ['materialRigid', 'materialJiggle', 'materialSoft', 'materialCloth', 'materialGrains', 'materialLiquids', 'materialGases'];
+MATERIAL_LISTS.sort((a, b) => MATERIAL_ORDER.indexOf(a.id) - MATERIAL_ORDER.indexOf(b.id));
+const MATERIAL_MATCH = MATERIAL_ORDER.slice().sort((a, b) => (b === 'materialGases') - (a === 'materialGases') || (b === 'materialLiquids') - (a === 'materialLiquids'));
+/** Which of MATERIAL_LISTS material `m` is in: its id. */
+export const materialListOf = (m) => MATERIAL_MATCH.find((id) => MATERIAL_LISTS.find((l) => l.id === id).has(m));
+export const MATERIAL_RANDOM = 'materialRandom'; // Edit → Material → Random: a solid or liquid at random each time
 
 /**
  * Physics' Allow toggles: the kinds of material that can cost a lot to
@@ -108,29 +158,80 @@ export function viewPanel(inXR) {
 
 /**
  * The Edit panel (its id still 'tools'), like grid-game-threejs's Control menu (windowed in the
- * top-right corner; in XR on the right controller): two dropdowns, the tool in
- * use and the material the shape tools make things of.
- * `state`: { toolsOpen, tool, material, clip (what Copy took, if anything), dropdowns }.
+ * top-right corner; in XR on the right controller): three dropdowns, the tool in
+ * use, the model Add Model makes and the material it makes it of.
+ * `state`: { toolsOpen, tool, model, material, clip (what Copy took, if anything), dropdowns,
+ * imported ([{ id, label }]: the models imported, see imports.js), inXR, groups }. Model is a group:
+ * Import… first, then the dropdowns Polyhedral, Curved and Imported (each imported model with an X
+ * (`remove`) to take it away), each reading "Name: Model" while the model chosen is one of its.
+ * A choice's `remove`: { id, title }, a button at its right end.
  */
 export function toolsPanel(state) {
   const tool = TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0];
+  const imported = (state.imported ?? []).map((m) => ({ value: m.id, label: m.label, icon: 'imported', remove: { id: `${UNIMPORT_PREFIX}${m.id}`, title: `Remove ${m.label} from the list (and the cache)` } }));
+  const lists = {
+    modelPolyhedral: MODELS.filter((m) => !CURVED.includes(m.value)),
+    modelCurved: MODELS.filter((m) => CURVED.includes(m.value)),
+    modelImported: imported,
+  };
+  const model = [...MODELS, ...imported].find((m) => m.value === state.model) ?? MODELS[0];
+  const modelItems = [
+    { id: IMPORT_MODEL, label: 'Import…', icon: 'import', title: state.inXR ? 'Leave XR to choose a file' : 'Choose a 3D file (glTF / GLB, OBJ, STL, PLY or FBX) to add to Imported', disabled: state.inXR },
+    ...MODEL_LISTS.map(({ id, name, icon }) => {
+      const choices = lists[id];
+      const mine = choices.some((m) => m.value === model.value);
+      if (!choices.length) return { id, label: name, icon, disabled: true, title: 'Import a model first' };
+      return { id, label: mine ? `${name}: ${model.label}` : name, icon, dropdown: dropdown(state, id, choices, model.value) };
+    }),
+  ];
   const material = MATERIAL_CHOICES.find((m) => m.value === state.material) ?? MATERIAL_CHOICES[0];
   // (the kinds switched off in Physics can't be chosen)
-  const materials = MATERIAL_CHOICES.map(({ material: m, ...choice }) => {
+  const materialChoice = ({ material: m, ...choice }) => {
     if (!m || isAllowed(m, state.allowed)) return choice;
     const kind = ALLOW.find((a) => a.kind === materialKind(m));
     return { ...choice, disabled: true, title: `Physics → ${kind.label} is off` };
-  });
+  };
+  // Random, then a dropdown for each kind, simplest first (the one holding the material chosen: "Kind: Material")
+  const materialItems = [
+    { id: MATERIAL_RANDOM, label: 'Random', icon: 'material', title: 'A solid or liquid at random, each time' },
+    ...MATERIAL_LISTS.map(({ id, name, icon }) => {
+      const choices = MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map(materialChoice);
+      const mine = choices.some((c) => c.value === material.value);
+      return { id, label: mine ? `${name}: ${material.label}` : name, icon, dropdown: dropdown(state, id, choices, material.value) };
+    }),
+  ];
   // (Paste: nothing to paste until something's copied)
   const tools = TOOLS.map((t) => (t.value === 'paste' && !state.clip ? { ...t, disabled: true, title: 'Copy an object first' } : t));
   const items = [
+    // (side by side; nothing to undo or redo: disabled)
+    { id: 'undo', label: 'Undo', icon: 'undo', half: true, disabled: !state.canUndo, title: state.canUndo ? 'The scene back as it was before the last action (Ctrl+Z)' : 'Nothing to undo yet' },
+    { id: 'redo', label: 'Redo', icon: 'redo', half: true, disabled: !state.canRedo, title: state.canRedo ? 'The action undone, done again (Ctrl+Y)' : 'Nothing to redo' },
     { id: 'tool', label: `Tool: ${tool.label}`, icon: tool.icon, dropdown: dropdown(state, 'tool', tools, state.tool) },
+    // (the Color tool's: its colour, and a swatch opening the browser's colour picker)
+    ...(state.tool === 'color'
+      ? [
+          {
+            id: 'paintColor',
+            label: `Color: ${(state.paintColor ?? PAINT_COLOR).toUpperCase()}`,
+            icon: 'palette',
+            color: { value: state.paintColor ?? PAINT_COLOR },
+            title: state.inXR ? 'Leave XR to choose a colour' : 'The colour the Color tool paints objects',
+          },
+        ]
+      : []),
+    {
+      id: 'model',
+      label: `Model: ${model.label}`,
+      icon: model.icon,
+      group: { open: (state.groups ?? []).includes('model'), items: modelItems },
+      title: 'What Add Model makes. Picking one takes up Add Model',
+    },
     {
       id: 'material',
       label: `Material: ${material.label}`,
       icon: 'material',
-      dropdown: dropdown(state, 'material', materials, material.value),
-      title: 'What Cube and Sphere make things of',
+      group: { open: (state.groups ?? []).includes('material'), items: materialItems },
+      title: 'What Add Model makes things of',
     },
   ];
   return {
@@ -139,7 +240,14 @@ export function toolsPanel(state) {
     title: 'Edit',
     open: state.toolsOpen,
     items,
-    labels: [...TOOLS.map((t) => `Tool: ${t.label}`), ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`)],
+    labels: [
+      ...TOOLS.map((t) => `Tool: ${t.label}`),
+      'Color: #WWWWWW',
+      ...MODELS.map((m) => `Model: ${m.label}`),
+      ...MODEL_LISTS.slice(0, 2).flatMap(({ id, name }) => [name, ...lists[id].map((m) => `${name}: ${m.label}`)]),
+      ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`),
+      ...MATERIAL_LISTS.flatMap(({ id, name }) => [name, ...MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map((c) => `${name}: ${c.label}`)]),
+    ],
   };
 }
 
@@ -197,7 +305,7 @@ export const PHYSICS_RATE = Object.freeze({ min: 30, max: 240, step: 30, default
 /** Physics → Grain Detail: how many grains a pour of liquid or sand has, a multiplier (for those made from now on). */
 export const GRAIN_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
 /** Physics → Cloth Detail: how fine a cloth's mesh is, a multiplier (for those made from now on). */
-export const CLOTH_DETAIL = Object.freeze({ min: 0.5, max: 2, step: 0.25, default: 1 });
+export const CLOTH_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
 /** Display → Liquid Surface Detail: the metaballs' grid, cells a side. */
 export const LIQUID_DETAIL = Object.freeze({ min: 24, max: 80, step: 8, default: 56 });
 
@@ -267,7 +375,11 @@ export function focusables(panel) {
     for (const item of items) {
       if (item.disabled) continue;
       out.push({ id: item.id, parent, slider: item.slider });
-      if (item.dropdown?.open) for (const option of item.dropdown.options) if (!option.disabled) out.push({ id: option.id, parent: item.id });
+      if (item.dropdown?.open)
+        for (const option of item.dropdown.options) {
+          if (!option.disabled) out.push({ id: option.id, parent: item.id });
+          if (option.remove) out.push({ id: option.remove.id, parent: item.id }); // (its X, after it)
+        }
       if (item.group?.open) walk(item.group.items, item.id);
     }
   };
@@ -291,7 +403,8 @@ export function pickedChoice(items, pickId) {
  * Items: the groups File, Physics, Controls, Display and Accessibility, { id, label, icon, group: { open, items } },
  * which, when open (in `state.groups`), list their settings beneath, indented like
  * a dropdown's choices. Settings: { id, label ("Name: Value", see splitLabel),
- * icon, disabled?, title?, dropdown?, slider? }. `slider`: { min, max, step, value }. `dropdown`: { open, options: [{ id,
+ * icon, disabled?, title?, dropdown?, slider?, half? }. `half`: drawn half as wide, two to a row with the
+ * next half one (Physics' Allow toggles). `slider`: { min, max, step, value }. `dropdown`: { open, options: [{ id,
  * label, value, selected, icon?, disabled?, title? }] }, drawn with a chevron at the
  * far right and, when open, its options beneath. `env`: { passthroughAvailable,
  * views (available), phone, checking }.
@@ -317,7 +430,7 @@ export function menuItems(state, env) {
     group('file', 'File', 'file', ['new', 'save', 'open']),
     group('physics', 'Physics', 'physics', ['gravity', 'simulation', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset']),
     controls,
-    group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
+    group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
   ];
 }
@@ -391,7 +504,7 @@ function settingsById(state, env) {
     { id: 'simulation', label: `Simulation: ${state.paused ? 'Paused' : 'Running'}`, icon: state.paused ? 'pause' : 'play' },
     ...ALLOW.map(({ id, kind, label, icon }) => {
       const on = state.allowed?.[kind] !== false;
-      return { id, label: `${label}: ${on ? 'On' : 'Off'}`, icon: on ? icon : `${icon}Off`, title: ALLOW_TITLES[kind] };
+      return { id, label: `${label}: ${on ? 'On' : 'Off'}`, icon: on ? icon : `${icon}Off`, title: ALLOW_TITLES[kind], half: true };
     }),
     { id: 'new', label: 'New Scene', icon: 'newScene', title: 'Clear the disc: every object gone (Physics → Reset Objects brings back the ten cubes)' },
     { id: 'save', label: 'Save Scene (.glb)', icon: 'save', title: 'Download the scene as glTF, which Blender imports (File → Import → glTF 2.0)' },
@@ -443,6 +556,12 @@ function settingsById(state, env) {
       label: `Show Grid: ${state.grid ? 'On' : 'Off'}`,
       icon: state.grid ? 'gridOn' : 'gridOff',
       title: 'Thin grey lines every 10 cm through the space over the disc, up to 2 m: to judge sizes and distances',
+    },
+    {
+      id: 'collisionMesh',
+      label: `Show Collision Mesh: ${state.collisionMesh ? 'On' : 'Off'}`,
+      icon: state.collisionMesh ? 'collisionOn' : 'collisionOff',
+      title: 'Each object\'s collider, the shape it bumps with, in purple lines: dashed where its surface hides them',
     },
     // the effects that cost the most, each to be turned down where frames run short (in XR most of all)
     {
@@ -536,13 +655,15 @@ function viewUnavailableReason(view, env) {
 function labelSets(env) {
   const labels = new Set();
   const sliderNames = new Set(); // (a slider's row is its label and a track)
+  const halfNames = new Set(); // (two to a row: the panel fits two of the widest side by side)
   const backgrounds = BACKGROUNDS.filter((b) => b !== 'passthrough' || env.passthroughAvailable);
   for (const flag of [false, true])
     for (const background of backgrounds)
       for (const view of env.views)
-        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10 }, env))) {
+        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10 }, env))) {
           labels.add(item.label);
           if (item.slider) sliderNames.add(splitLabel(item.label).name);
+          if (item.half) halfNames.add(splitLabel(item.label).name);
         }
   // the sliders' widest values, and XR Control Guides both ways
   labels.add(`Text Size: ${percent(TEXT_SIZE.max)}`);
@@ -561,9 +682,22 @@ function labelSets(env) {
     labels.add(`VSync: ${flag ? 'On' : 'Off'}`);
   }
   for (const name of Object.values(INPUT_NAMES)) labels.add(`Controls: ${name}`);
-  return { labels: [...labels], sliderNames: [...sliderNames] };
+  return { labels: [...labels], sliderNames: [...sliderNames], halfNames: [...halfNames] };
 }
 
 export const possibleLabels = (env) => labelSets(env).labels;
 /** The names of the sliders among possibleLabels: the windowed panel sizes their rows with a track. */
 export const possibleSliderNames = (env) => labelSets(env).sliderNames;
+/** The names of the half-width settings among possibleLabels: the panels fit two of them to a row. */
+export const possibleHalfNames = (env) => labelSets(env).halfNames;
+
+/** `items` with each run of half-width ones (see menuItems) gathered in pairs: each entry an item, or { pair: [item, item?] }. */
+export function pairHalves(items) {
+  const out = [];
+  for (const item of items) {
+    const last = out[out.length - 1];
+    if (item.half && last?.pair && last.pair.length < 2) last.pair.push(item);
+    else out.push(item.half ? { pair: [item] } : item);
+  }
+  return out;
+}

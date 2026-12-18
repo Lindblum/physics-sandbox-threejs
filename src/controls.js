@@ -3,7 +3,7 @@
 
 /** XR controllers: what each part does, by hand; the XR Control Guides' labels too. */
 const GRIP = 'Hold: pick up what the probe\ntouches or you point at, or a menu\nOn what the other holds: turn, resize\nBoth in mid-air: scale the scene\nTap twice: dock / undock\nTap 3 times: menus here';
-const TRIGGER = 'Point and press\nSelect: drag an object\nA shape: make one\nResizing: stretch along the hands\' line';
+const TRIGGER = 'Point and press\nSelect: drag an object\nAdd Model: make one\nResizing: stretch along the hands\' line';
 export const XR_CONTROLS = {
   left: {
     'xr-standard-trigger': TRIGGER,
@@ -20,24 +20,38 @@ export const XR_CONTROLS = {
     'b-button': 'In menus: back a level',
   },
 };
-/** Each input's controls (see controlsGuide.js): no gamepad controls yet. */
+/** Each input's controls (see controlsGuide.js; the gamepad's: Gamepad.jsx). */
 export const CONTROLS = {
   mk: {
     mouse: {
-      left: 'Drag: orbit\nClick: use the tool\nSelect: drag an object, let go moving to throw it',
+      left: 'Drag: pan\nClick: use the tool\nSelect: drag an object, let go moving to throw it',
       middle: 'Drag: pick up and throw (any tool)',
       wheel: 'Zoom\nHolding: nearer / further',
-      right: 'Drag: pan',
+      right: 'Drag: orbit\nSelect: drag an object to turn it',
     },
     keys: [
-      { keys: ['1', '–', '9', '/', '0'], action: 'Tools, in order' },
+      { keys: ['1', '–', '5'], action: 'Tools, in order' },
       { keys: ['G'], action: 'Gravity on / off' },
       { keys: ['P'], action: 'Pause / resume' },
       { keys: ['R'], action: 'Reset the objects' },
+      { keys: ['Ctrl', 'Z'], action: 'Undo' },
+      { keys: ['Ctrl', 'Y'], action: 'Redo' },
       { keys: ['M'], action: 'Mute / unmute' },
       { keys: ['Enter', '/', 'Esc'], action: 'Options' },
     ],
   },
-  pad: null,
+  pad: {
+    L: 'Move around\nSelected: move it\nMenus: step',
+    L3: 'Held, selected: lift it',
+    R: 'Look around\nSelected: turn it',
+    LT: 'Selected: shrink it',
+    RT: 'Selected: grow it',
+    A: 'Select: select what the reticle is on\nSet Color: paint it\nSet Material: make it of the material chosen\nCopy: copy it (then Paste)\nAdd Model…: make one at its wireframe\nElse: step into the Edit panel\nMenus: choose',
+    X: 'Undo',
+    Y: 'Redo',
+    B: 'Selected: let go of it\nAdd Model…: back to Select\nMenus: back / out',
+    dpad: 'Up / down: rise, sink\nSelected: raise / lower it\nMenus: step',
+    start: 'Options: open (step in) / close',
+  },
   xr: XR_CONTROLS,
 };

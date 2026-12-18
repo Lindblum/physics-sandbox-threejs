@@ -22,6 +22,12 @@ import volumeMute from 'lineicons/assets/svgs/regular/volume-mute.svg?raw';
 import bulb from 'lineicons/assets/svgs/regular/bulb-2.svg?raw';
 import clipboard from 'lineicons/assets/svgs/regular/clipboard.svg?raw';
 import trash from 'lineicons/assets/svgs/regular/trash-3.svg?raw';
+import paintBucket from 'lineicons/assets/svgs/regular/paint-bucket.svg?raw';
+import palette from 'lineicons/assets/svgs/regular/colour-palette-3.svg?raw';
+import plusCircle from 'lineicons/assets/svgs/regular/plus-circle.svg?raw';
+import download from 'lineicons/assets/svgs/regular/download-1.svg?raw';
+import boxClosed from 'lineicons/assets/svgs/regular/box-closed.svg?raw';
+import xmark from 'lineicons/assets/svgs/regular/xmark.svg?raw';
 import layers from 'lineicons/assets/svgs/regular/layers-1.svg?raw';
 import cloud from 'lineicons/assets/svgs/regular/cloud-2.svg?raw';
 import waterDrop from 'lineicons/assets/svgs/regular/water-drop-1.svg?raw';
@@ -46,6 +52,17 @@ const headset = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="n
 const cube = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
 <path d="M12 2.75 20.25 7.25v9.5L12 21.25 3.75 16.75v-9.5L12 2.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
 <path d="M3.75 7.25 12 11.75l8.25-4.5M12 11.75v9.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>`;
+
+// Undo / Redo (the free Lineicons set has neither): an arrow curling back
+// left (Undo) or on right (Redo), drawn to match: 24px grid, 1.5px strokes
+const undo = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M4.75 9.25h10a4.75 4.75 0 0 1 0 9.5h-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M8.25 5.75 4.75 9.25l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+const redo = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M19.25 9.25h-10a4.75 4.75 0 0 0 0 9.5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="m15.75 5.75 3.5 3.5-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
 // Sphere: a circle with an equator and a meridian
@@ -228,6 +245,8 @@ const liquidDrops = drawn('M7.5 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM16.25 9
 const copy = drawn('M8.75 8.75h10.5v10.5H8.75ZM15.25 8.75v-4H4.75v10.5h4');
 // a pencil
 const pencil = drawn('M15.75 4.75 19.25 8.25 8.5 19H5v-3.5ZM13.25 7.25l3.5 3.5');
+// Collision mesh: a box's edges, its hidden ones dashed
+const collision = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><path d="M4.75 8.75h10.5v10.5H4.75ZM4.75 8.75l4-4h10.5l-4 4M19.25 4.75v10.5l-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.75 4.75v10.5h10.5M8.75 15.25l-4 4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.5 2" stroke-linecap="round"/></svg>`;
 const grid = drawn('M4.75 4.75h14.5v14.5H4.75ZM9.6 4.75v14.5M14.4 4.75v14.5M4.75 9.6h14.5M4.75 14.4h14.5');
 
 // Vibration (xr-music-threejs's; the same in every project): a controller between buzz marks; off, the marks gone and a slash through it
@@ -245,8 +264,16 @@ const ICONS = {
   copy,
   paste: recolour(clipboard),
   delete: recolour(trash),
+  color: recolour(paintBucket),
+  palette: recolour(palette),
+  add: recolour(plusCircle),
+  import: recolour(download),
+  imported: recolour(boxClosed),
+  remove: recolour(xmark),
   gridOn: grid,
   gridOff: struck(grid),
+  collisionOn: collision,
+  collisionOff: struck(collision),
   refractionOn,
   refractionOff,
   shadowsOn: shadows,
@@ -274,6 +301,8 @@ const ICONS = {
   rotate: recolour(rotate),
   pause: recolour(pause),
   shape: cube,
+  undo,
+  redo,
   sphere,
   select: recolour(selectCursor),
   play: recolour(play),

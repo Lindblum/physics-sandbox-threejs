@@ -1,6 +1,6 @@
 # Physics Sandbox
 
-Pick up, throw and stack real-size solids (cubes, spheres, Platonic, Catalan and stellated polyhedra) of 47 materials, real and fictional, liquids that pour and sand that heaps, on a disc at your feet, hearing them knock, ring and scrape, some glowing, smoking or burning, on a desktop, in stereo 3D, or in WebXR (VR, passthrough AR, phone viewers).
+Pick up, throw and stack real-size solids (cubes, spheres, Platonic, Catalan and stellated polyhedra) of 47 materials, real and fictional, liquids that pour and sand that heaps, on a platform at your feet, hearing them knock, ring and scrape, some glowing, smoking or burning, on a desktop, in stereo 3D, or in WebXR (VR, passthrough AR, phone viewers).
 
 Live: https://lindblum.github.io/physics-sandbox-threejs/
 
@@ -18,13 +18,17 @@ npm run preview    # the build, on http://localhost:5276
 
 ## The sandbox
 
-- Everything is real size: the floor is a solid concrete disc, 1 m across the radius and 10 cm thick, its top the floor you stand on in XR. Gravity doesn't move it and it can't be picked up.
+- Everything is real size: the floor is a solid concrete platform, a 2 m square 10 cm thick, lined every 10 cm, its top the floor you stand on in XR. Gravity doesn't move it and it can't be picked up.
 - In XR, hold both grips in mid-air (no object at either probe) and move your hands apart or together to scale the scene, and turn them to turn it, about your hands' midpoint, as in Tilt Brush. The scale shows in Options' top-right corner (press it for real size). It's you that changes size, so the physics doesn't.
 - Ten cubes start 10 cm above it: Wood: Oak, Steel, Rubber, Ice, Glass, Granite, Foam, Aluminium, Gold and Plastic. Each has its own density (so mass), friction and bounce.
-- The shape tools make one of the Material chosen in Edit, or a random one: Cube (10 cm), Sphere (10 cm), Cylinder (10 cm), Torus (14 cm), Tetrahedron, Octahedron, Icosahedron, Dodecahedron, Stellated Dodecahedron, Stellated Icosahedron, Rhombic Dodecahedron, Truncated Octahedron, Rhombic Triacontahedron (15 cm across their points). The stellated ones collide as what they are: a core with a pyramid on each face.
+- Edit → Tool: Add Model makes one of the shape chosen in Edit → Model (picking one takes up Add Model). Model opens Import… and three dropdowns: Polyhedral (the cube and the polyhedra), Curved (Sphere, Cylinder, Torus, Hollow Hemisphere) and Imported (empty until something's imported); the one holding the model chosen reads "Name: Model", of the Material chosen, or a random one: Cube (10 cm), Sphere (10 cm), Cylinder (10 cm), Torus (14 cm), Hollow Hemisphere (a bowl 14 cm across, its wall 6 mm thick; it collides as 72 convex pieces of its wall, so things sit in it), Tetrahedron, Octahedron, Icosahedron, Dodecahedron, Stellated Dodecahedron, Stellated Icosahedron, Rhombic Dodecahedron, Truncated Octahedron, Rhombic Triacontahedron (15 cm across their points). The stellated ones collide as what they are: a core with a pyramid on each face.
+- Edit → Model → Import… (first in Model) brings in a 3D file of your own (glTF / GLB, OBJ, STL, PLY or FBX; not Draco-compressed glTF): its meshes merged, centred and sized 15 cm across. It collides as a low-resolution collision mesh of convex pieces, which keeps its holes and hollows (a ring's middle, the gaps between a gear's teeth, at 24 voxels across its longest side: a 15 cm gear's 9 mm gaps stay open): it's voxelized and filled, the solid merged into boxes, and each box trimmed to the model's convex hull so its rounded outside stays round; coarser where that would take more than 128 pieces. It's kept in the browser's cache (IndexedDB) and listed in Model → Imported from then on, each with an X at its right end that takes it off the list and out of the cache (objects already made of it stay until the page is reloaded). Import isn't available in XR (no file picker there).
 - An object you point at, or pick up, shows its material and mass over it.
-- With a shape tool (or Paste), a wireframe shows where it would go: on the surface under the mouse, or in XR on the surface a controller points at, or round its probe when it points at nothing. A click, or the trigger, makes it there.
-- Copy takes an object (its shape, material and size), Paste makes more like it, Delete takes one away.
+- With Select, Copy, Delete, Set Color or Set Material, windowed, the mouse is a select reticle: grid-game-threejs's touch ball (bluish energy, the XR probes' too) on the first surface under it, brighter over an object. With the gamepad it sits at the middle of the screen, on the first surface straight ahead. With Select, the object it's on is outlined in grey (its outline and every edge of 120° or sharper: solid where you can see them, dashed where its surface hides them), to show it can be selected; selected, in solid yellow. With Copy or Set Material, the same grey outline. With Delete, it's outlined the same way in red, and the object is dithered half away (every other pixel), to show it would go. Liquids, sand, cloth and soft bodies bend, so they have no edges to draw: they get a line round them instead (all of a pour at once), in the same colour, and are dithered the same way with Delete. Select selects them as it takes them (pressing on them, or the gamepad's A): a solid yellow line round them, their label showing; they have no frame to stretch them by. Select's right button turns the handful it takes, where it is, as it turns a rigid object. Selected, the gamepad's sticks move and turn a handful from their middle (as a mouse drag takes a handful), and L3 and the D-pad lift it; LT and RT shrink and grow the whole about its middle, its bottom staying put (drawn at the new size meanwhile, made again at it when let go: each grain bigger or smaller, a cloth's threads longer or shorter, made of as many; a grain or a cloth's ball kept between 2 mm and 8 cm).
+- With Add Model (or Paste), a grey dashed wireframe shows where it would go (its outline as you see it, and its edges of 120° or sharper on the side facing you): on the surface under the mouse, or in XR on the surface a controller points at, or round its probe when it points at nothing. A click, or the trigger, makes it there.
+- While the gamepad steps through a menu (Edit or Options), the rest of the screen is dimmed 25%.
+- Copy takes an object (its shape, material, size and colour) and takes up Paste, which makes more like it; Delete takes one away.
+- Color paints an object. Taking it up opens the browser's colour picker (windowed), and Edit → Color: #RRGGBB (the palette icon), with its swatch, changes the colour later (remembered). The reticle glows in that colour, and the object under it is outlined in it (solid where seen, dashed where hidden). Clicking an object (the gamepad's A, an XR trigger) sets its look's colour to that one, keeping its material's pattern, shine and physics. Liquids, sand, cloth and soft bodies are painted too (all of a pour at once). Painted objects keep their colour when copied, and in a saved scene (`sandbox_color`). Choosing a colour needs the windowed view: XR has no colour picker.
 - In XR, grip an object you're holding with your other hand too (its probe on it, or its ray pointing at it) to turn and resize it: it follows your hands, turns with them, and grows or shrinks with the distance between them. Hold a trigger to stretch it only along the line between the probes. It keeps its new size and shape, collider and mass included (and in saved scenes).
 - The controller buzzes softly while its probe touches an object (not while its grip is held), and as hard as a held object strikes something, softly while it slides.
 - Everything moves through air: it drags (foam and cotton drift down), and buoys things up, so Smoke and Steam rise. Gases and plasmas pass through things; Fire, Plasma and Unobtainium hover where they're left; heavy Fog sinks and spreads over the floor; Haze hangs in the air, drifting; Dander's flakes flutter down and settle. Flubber bounces and wobbles, and Glue wobbles too (both marked (Jiggle): a rigid body whose look squashes and springs back when struck); Glue's knocks are muffled; Gelatin, Foam, Silicone and Wool are soft bodies, dented by what presses on them and springing back, and Wet Clay keeps its dents; Glue sticks to whatever it touches, the floor too, and picks up sand, droplets and the surfaces of cloth and soft bodies, until pulled well apart.
@@ -67,31 +71,56 @@ Options → File → Save Scene downloads a `.glb` (glTF 2.0): the disc, every o
 | Setting | Choices |
 | --- | --- |
 | File | New Scene (an empty disc), Save Scene (.glb), Open Scene (.glb) |
-| Physics | Gravity On / Off, Simulation Running / Paused, Physics Rate (30 to 240 Hz), Grain Detail and Cloth Detail (how fine pours and cloth are made), Soft Bodies / Jiggle / Fluids / Cloth / Grains / Particles On / Off (Off: that kind of material can't be made, Random skips it, and those already on the disc are taken away, since they can cost a lot), Reset Objects |
+| Physics | Gravity On / Off, Simulation Running / Paused, Physics Rate (30 to 240 Hz), Grain Detail and Cloth Detail (25 to 200 %: how fine pours and cloth are made), Soft Bodies / Jiggle / Fluids / Cloth / Grains / Particles On / Off (two to a row) (Off: that kind of material can't be made, Random skips it, and those already on the disc are taken away, since they can cost a lot), Reset Objects |
 | Controls | What the input last touched does: the mouse and keys, a gamepad or the XR controllers, drawn and labelled |
-| Display | View Mode, Background (Solid, Skybox, Passthrough), Show Grid (every 10 cm over the disc, up to 2 m), VSync, XR Resolution, and the costly effects, each to turn down where frames run short: Reflections, Refraction (off at first in a headset), Shadows, Glow Lights, Surface Detail, Liquid Surfaces (Smooth metaballs / Droplets) and their detail, Particles (High / Low). With the skybox behind, Reflections mirror it (brightened, with a studio's lights for highlights): plainly in polished metals, mercury, glass and ice; with a solid colour or passthrough, a neutral studio |
+| Display | View Mode, Background (Solid, Skybox, Passthrough), Show Grid (every 10 cm over the floor, up to 2 m), Show Collision Mesh (each object's collider in purple lines, its near-side edges: solid where seen, dashed where its surface hides them), VSync, XR Resolution, and the costly effects, each to turn down where frames run short: Reflections, Refraction (off at first in a headset), Shadows, Glow Lights, Surface Detail, Liquid Surfaces (Smooth metaballs / Droplets) and their detail, Particles (High / Low). With the skybox behind, Reflections mirror it (brightened, with a studio's lights for highlights): plainly in polished metals, mercury, glass and ice; with a solid colour or passthrough, a neutral studio |
 | Accessibility | Volume, Vibration (to 200%), Text Size, XR Control Guides |
-| Edit (its own panel) | Tool: Select (pick up), Copy, Paste, Delete, or a shape (make one); Material: Random or any of the 46 |
+| Edit (its own panel, top right; its bottom-left corner resizes it, as Options' bottom-right does Options, each size remembered) | Tool: Select (pick up), Add Model (make one), Copy, Paste, Delete, Set Color (paint; Color: its colour, shown while it's in hand), Set Material (make one again of the Material chosen); Model: Import…, then the dropdowns Polyhedral, Curved and Imported (what Add Model makes); Material: Random, then a dropdown for each kind, simplest first: Rigid, Jiggle, Soft, Cloth, Grains, Liquids, Gases & Plasma (the one holding the material chosen reads, say, "Rigid: Steel") |
 
 ## Controls
 
 | | Desktop | XR |
 | --- | --- | --- |
-| Pick up and throw | Middle button (any tool), or Select's left: drag an object, let go while moving; the wheel moves it nearer / further | Grip: what the probe (the orange ball at the controller's tip) touches, or what you point at; Select + trigger drags too |
-| Stretch an object | Select it (Select, click it; click the disc for none): its frame shows, a red cube on X, green on Y, blue on Z. Drag a cube along its line (left or middle button): out longer, in shorter (the far side stays put); its volume and mass follow, on its label | Select it (grip it, or trigger on it), then take a cube with a grip (the probe on it, or pointing at it) or the trigger, and pull along its line; or hold it with both grips (Turn / resize, below) |
-| Make a shape | Pick it in Edit, click the disc or an object (its wireframe shows where) | Point at a surface, or at nothing (round the probe), and pull the trigger |
-| Copy, Paste, Delete | Click an object; Paste: click where it goes | Point and pull the trigger |
+| Pick up and throw | Middle button (any tool), or Select's left: drag an object, let go while moving; the wheel moves it nearer / further | Grip: what the probe (the bluish energy ball at the controller's tip) touches, or what you point at; Select + trigger drags too |
+| Turn an object | Select's right: drag an object (across: about the up; up / down: about the screen's across) | |
+| Stretch an object | Select it (Select, click it; click the disc for none): it's outlined in yellow and its frame shows, a red cube on X, green on Y, blue on Z (part of the scene: the cubes and cones lit, hidden behind what's in front of them; the lines solid where seen, dashed where something hides them). Drag a cube along its line (left or middle button): out longer, in shorter (the far side stays put); its volume and mass follow, on its label | Select it (grip it, or trigger on it), then take a cube with a grip (the probe on it, or pointing at it) or the trigger, and pull along its line; or hold it with both grips (Turn / resize, below) |
+| Make a shape | Pick it in Edit → Model (Add Model), click the disc or an object (its wireframe shows where) | Point at a surface, or at nothing (round the probe), and pull the trigger |
+| Copy, Paste, Delete, Set Color, Set Material | Click an object; Paste: click where it goes | Point and pull the trigger |
+| Undo / Redo | Edit → Undo / Redo, or `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Edit → Undo / Redo |
 | Scale the scene | | Both grips in mid-air: hands apart / together, turn them |
 | Turn / resize an object | | Hold it, grip it with the other probe too; a trigger: stretch along the hands' line |
 | Held object | | Thumbstick up / down pushes it away / reels it in, left / right rolls it |
 | Orbit / zoom, move | Drag / scroll | Walk; left stick moves (the way the left controller points), right stick turns |
-| Menus by stick | | Press a stick in (L3 / R3): it works the panels docked on its controller (its probe turns blue): up / down through them, left / right sets a slider, A / X chooses, B / Y goes back a level; press it again to move |
+| Menus by stick | | Press a stick in (L3 / R3): it works the panels docked on its controller (its probe turns orange): up / down through them, left / right sets a slider, A / X chooses, B / Y goes back a level; press it again to move |
 | Panels | `Enter` / `Esc` toggles Options; `1` … `9`, `0` tools, `G` gravity, `P` pause, `M` mute, `R` reset | View and Options dock on the left controller, Edit on the right; hold a grip on a panel to move it, tap twice to dock / undock, three times to bring them all |
+
+### Gamepad (windowed)
+
+| | Nothing selected | Select's object selected | In a menu (the Edit panel, Options) |
+| --- | --- | --- | --- |
+| Left stick | Move about (level, the way you face) | Move it; held in (L3), lift it (pushed or not) | Step up / down (left / right: a slider) |
+| Right stick | Look round | Turn it (as the view orbits) | |
+| LT / RT | | Shrink / grow it | |
+| A | Select: select the object under the reticle; Add Model (or Paste): make one where its wireframe is (straight ahead of the middle of the screen); else step into the Edit panel (opening it) | Select another object under the reticle | Press what's lit |
+| B | Another tool than Select (Add Model, …): back to Select | Let go of it (none selected) | Back a level; from the top, out |
+| D-pad | Up / down: rise / sink | Up / down: raise / lower it | Step |
+| X / Y | Undo / Redo | The same (letting it go first) | The same |
+| Start | Open Options and step into it; open, close it | The same | The same |
+
+The selected object is held while the sticks or triggers move it, and let go (still) once they've rested a moment: then its new size is its own, collider and mass too.
+
+### Undo / Redo
+
+Each action takes a snapshot of the scene as it starts (`src/history.js`): making, pasting, deleting, painting, changing an object's material, resizing it, dragging or throwing it (a press that moves it less than 1 cm, to select it, doesn't count), Reset Objects, New and Open. A snapshot is every object where it is and how it's moving then, a pour's grains each where it is. Undo puts the scene back as it was before the last action, and the physics carries on from there; Redo does it again. Nothing runs between actions; 30 steps are kept each way, and a new action clears Redo. Gravity and the options aren't part of it.
 
 ## Layout
 
 - `src/materials.csv`, `src/materials.js`: the materials table and its reader
 - `src/shapes.js`: the shapes, their colliders and icons
+- `src/Gamepad.jsx`: the gamepad, windowed
+- `src/CameraBounds.jsx`: the windowed camera kept out of the floor and solid objects (orbiting, zooming, panning and the gamepad all stop at them; gases, fog and grains it passes through)
+- `src/touchBall.js`, `src/Reticle.jsx`: the touch ball (grid-game-threejs's), as the XR probes and the select reticle
+- `src/imports.js`: Model → Import: reading 3D files, and keeping them in IndexedDB
 - `src/textures.js`: the materials' procedural surfaces
 - `src/particles.js`: the particles
 - `src/Fluids.jsx`, `src/Cloth.jsx`: liquids and sand, as grains, and cloth, as a sheet

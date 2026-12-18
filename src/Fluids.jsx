@@ -6,9 +6,9 @@ import { MarchingCubes } from 'three/examples/jsm/objects/MarchingCubes.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AIR_DENSITY, isShell, materialById } from './materials.js';
 import { shapeOf } from './shapes.js';
-import { GROUPS, lookMaterial, lookOf, onLooksChanged } from './Physics.jsx';
+import { GROUPS, lookMaterial, lookOf, onLooksChanged, paintedLook } from './Physics.jsx';
 import { ClothSheet } from './Cloth.jsx';
-import { pours, useGrainPointer } from './grains.js';
+import { pours, shownAt, useGrainPointer } from './grains.js';
 
 // Things made of grains rather than one solid (a material's `simulation`
 // column): the shape a tool makes is filled with grains, each its own Rapier
@@ -62,13 +62,15 @@ onLooksChanged(() => {
   for (const look of surfaceLooks.values()) look.dispose();
   surfaceLooks.clear();
 });
-function surfaceLook(material) {
-  if (!surfaceLooks.has(material.id)) {
-    const look = lookMaterial(material);
+function surfaceLook(material, color) {
+  const key = `${material.id}:${color ?? ''}`;
+  if (!surfaceLooks.has(key)) {
+    const look = color ? paintedLook(material, 0, color).clone() : lookMaterial(material); // (painted with the Color tool: that colour)
     look.map = look.normalMap = look.roughnessMap = look.emissiveMap = null;
-    surfaceLooks.set(material.id, look);
+    if (color) look.color.set(color); // (no pattern to darken it here)
+    surfaceLooks.set(key, look);
   }
-  return surfaceLooks.get(material.id);
+  return surfaceLooks.get(key);
 }
 
 /** Each pour's grains now, by its object's id: { material, radius, positions() } (for saving: see sceneFile.js). */
@@ -113,7 +115,7 @@ function grainPoints(def, material, detail = 1) {
  * One pour: its grains made in the world (and taken out after), drawn as one
  * instanced mesh (and a liquid's, with `smooth`, as one surface round them).
  */
-function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, pointed }) {
+function Pour({ def, setBodies, onClick, onTake, smooth, detail, resolution, grabs, pointed }) {
   const { world, rapier } = useRapier();
   const mesh = useRef(null);
   const material = materialById(def.material);
@@ -123,7 +125,7 @@ function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, poin
   // a liquid's one surface round its droplets
   const surface = useMemo(() => {
     if (!liquid || !smooth) return null;
-    const mc = new MarchingCubes(resolution, surfaceLook(material), false, false, SURFACE_MAX_POLYS);
+    const mc = new MarchingCubes(resolution, surfaceLook(material, def.color), false, false, SURFACE_MAX_POLYS);
     mc.castShadow = mc.receiveShadow = true;
     mc.frustumCulled = false;
     return mc;
@@ -131,7 +133,7 @@ function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, poin
   useEffect(() => () => surface?.geometry.dispose(), [surface]);
   const surfaceRef = useRef(null);
   surfaceRef.current = surface;
-  if (surface) surface.material = surfaceLook(material); // (made again when Display's looks change)
+  if (surface) surface.material = surfaceLook(material, def.color); // (made again when Display's looks change, or it's painted)
 
   useEffect(() => {
     const granular = material.simulation === 'granular';
@@ -187,11 +189,12 @@ function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, poin
     });
     if (gone && !pour.bodies.length) setBodies((list) => list.filter((b) => b.id !== def.id));
     // a liquid: its surface round those in the grid, and any strays beyond it as drops; sand: its grains
-    const strays = surface ? drawSurface(surface, pour.bodies, grains.radius) : pour.bodies;
+    // (being resized: drawn at the size it'll be; see shownAt)
+    const strays = surface ? drawSurface(surface, pour, grains.radius) : pour.bodies;
     if (m) {
-      _s.setScalar(surface ? grains.radius * 1.25 : drawn);
+      _s.setScalar((surface ? grains.radius * 1.25 : drawn) * (pour.preview?.k ?? 1));
       strays.forEach((b, i) => {
-        m.setMatrixAt(i, _m.compose(_p.copy(b.translation()), _q.copy(b.rotation()), _s));
+        m.setMatrixAt(i, _m.compose(shownAt(pour, b.translation(), _p), _q.copy(b.rotation()), _s));
       });
       m.count = strays.length;
       m.instanceMatrix.needsUpdate = true;
@@ -199,7 +202,7 @@ function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, poin
     }
   });
 
-  const handlers = { ...useGrainPointer(def.id, grabs, pointed), onClick: (e) => onClick(e, def.id) };
+  const handlers = { ...useGrainPointer(def.id, grabs, pointed, onTake), onClick: (e) => onClick(e, def.id) };
   if (surface) surface.userData.pourId = def.id;
   return (
     <>
@@ -207,6 +210,7 @@ function Pour({ def, setBodies, onClick, smooth, detail, resolution, grabs, poin
       <instancedMesh
         ref={mesh}
         args={[GEOMETRY[material.simulation] ?? GEOMETRY.liquid, lookOf(material), grains.points.length]}
+        material={def.color ? paintedLook(material, 0, def.color) : lookOf(material)}
         frustumCulled={false}
         castShadow
         receiveShadow
@@ -233,13 +237,15 @@ function quantile(values, share) {
  * droplet in it a metaball as big as it is, and the surface drawn where their
  * fields add up to the grid's isolation. Returns the droplets outside it.
  */
-function drawSurface(mc, bodies, radius) {
+function drawSurface(mc, pour, radius) {
+  const { bodies } = pour;
   mc.reset();
   if (!bodies.length) {
     mc.update();
     return [];
   }
-  const at = bodies.map((b) => b.translation());
+  radius *= pour.preview?.k ?? 1;
+  const at = bodies.map((b) => shownAt(pour, b.translation(), new THREE.Vector3()));
   const axis = (k) => at.map((t) => t[k]);
   const xs = axis('x');
   const ys = axis('y');
@@ -354,7 +360,7 @@ function liquidForces(pours, dt) {
  * more than MAX_GRAINS grains; `onClick(e, id)`: a click on the grains (the
  * tools: see Scene.jsx); cloth (see Cloth.jsx): `grabs(e)`, whether a press picks it up.
  */
-export function Fluids({ bodies, setBodies, onClick, smooth, grabs, pointed, resolution, grainDetail, clothDetail }) {
+export function Fluids({ bodies, setBodies, onClick, onTake, smooth, grabs, pointed, resolution, grainDetail, clothDetail }) {
   useBeforePhysicsStep((world) => liquidForces(pours, world.timestep));
   // too many grains: the oldest pour goes
   useFrame(() => {
@@ -369,8 +375,8 @@ export function Fluids({ bodies, setBodies, onClick, smooth, grabs, pointed, res
     const material = materialById(def.material);
     if (isShell(material))
       return (
-        <ClothSheet key={def.id} def={def} material={material} fluidGrains={fluidGrains} setBodies={setBodies} onClick={onClick} grabs={grabs} pointed={pointed} detail={clothDetail} />
+        <ClothSheet key={`${def.id}:${def.rev ?? 0}`} def={def} material={material} fluidGrains={fluidGrains} setBodies={setBodies} onClick={onClick} onTake={onTake} grabs={grabs} pointed={pointed} detail={clothDetail} />
       );
-    return <Pour key={def.id} def={def} setBodies={setBodies} onClick={onClick} smooth={smooth} detail={grainDetail} resolution={resolution} grabs={grabs} pointed={pointed} />;
+    return <Pour key={`${def.id}:${def.rev ?? 0}`} def={def} setBodies={setBodies} onClick={onClick} onTake={onTake} smooth={smooth} detail={grainDetail} resolution={resolution} grabs={grabs} pointed={pointed} />;
   });
 }

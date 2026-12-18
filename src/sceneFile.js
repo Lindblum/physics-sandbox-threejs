@@ -19,7 +19,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DISC, lookMaterial, makeBody } from './Physics.jsx';
+import { DISC, lookMaterial, makeBody, paintedLook } from './Physics.jsx';
 import { DISC_MATERIAL, MATERIALS, materialById } from './materials.js';
 import { SHAPES, shapeOf } from './shapes.js';
 import { fluidGrains } from './Fluids.jsx';
@@ -41,7 +41,7 @@ export async function saveScene({ bodies, registry, gravity }) {
   scene.name = 'Physics Sandbox';
   scene.userData = { format: FORMAT, version: VERSION, gravity, units: 'metres, Y up' };
 
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(DISC.radius, DISC.radius, DISC.thickness, 96), lookMaterial(DISC_MATERIAL, { transmission: true, detail: true }));
+  const disc = new THREE.Mesh(new THREE.BoxGeometry(DISC.half * 2, DISC.thickness, DISC.half * 2), lookMaterial(DISC_MATERIAL, { transmission: true, detail: true }));
   disc.name = 'Disc';
   disc.position.y = -DISC.thickness / 2;
   disc.userData = { sandbox_fixed: true, sandbox_material: DISC_MATERIAL.id, state: 'solid' };
@@ -69,7 +69,8 @@ export async function saveScene({ bodies, registry, gravity }) {
     const shape = shapeOf(def.shape);
     // (a resized one: its mesh resized, so the object's own transform stays rigid)
     const geometry = def.transform ? shape.geometry.clone().applyMatrix4(new THREE.Matrix4().setFromMatrix3(new THREE.Matrix3().fromArray(def.transform))) : shape.geometry;
-    const mesh = new THREE.Mesh(geometry, looks.get(material.id));
+    // (painted with the Color tool: a copy of its look in that colour)
+    const mesh = new THREE.Mesh(geometry, def.color ? paintedLook(material, 0, def.color) : looks.get(material.id));
     const n = (count.get(material.id) ?? 0) + 1;
     count.set(material.id, n);
     mesh.name = `${material.name} ${shape.label} ${n}`;
@@ -94,6 +95,7 @@ export async function saveScene({ bodies, registry, gravity }) {
       linvel: b ? vector(b.linvel()) : [0, 0, 0],
       angvel: b ? vector(b.angvel()) : [0, 0, 0],
       ...(def.transform && { sandbox_transform: def.transform.map((x) => round(x, 6)) }),
+      ...(def.color && { sandbox_color: def.color }),
     };
     scene.add(mesh);
   }
@@ -202,6 +204,7 @@ export async function readScene(file) {
     if (Array.isArray(d.sandbox_transform) && d.sandbox_transform.length === 9) transform.fromArray(d.sandbox_transform.map(Number));
     if (Math.abs(_s.x - 1) + Math.abs(_s.y - 1) + Math.abs(_s.z - 1) > 1e-4) transform.premultiply(new THREE.Matrix3().set(_s.x, 0, 0, 0, _s.y, 0, 0, 0, _s.z));
     if (!transform.equals(new THREE.Matrix3())) motion.transform = transform.toArray();
+    if (/^#[0-9a-f]{6}$/i.test(d.sandbox_color ?? '')) motion.color = d.sandbox_color.toLowerCase();
     bodies.push(makeBody(d.sandbox_shape, d.sandbox_material, _p.toArray(), [_e.x, _e.y, _e.z], d.sandbox_start === true, motion));
   });
   if (!bodies.length) throw new Error(`${file.name} has no Physics Sandbox objects in it`);

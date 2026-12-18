@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isShell } from './materials.js';
+import { begin, commit, drop } from './history.js';
 
 // Things made of grains (liquids, sand: Fluids.jsx; cloth: Cloth.jsx), and
 // holding them. A hand (or the mouse) takes the grains round where it took
@@ -81,6 +82,8 @@ export function takeGrains(id, by, point, quaternion = new THREE.Quaternion()) {
     last: null,
   };
   for (const b of taken) b.setBodyType(KINEMATIC, true);
+  begin(); // (a drag: an action to undo if it moves them)
+  hold.start = point.clone();
   grainHolds.set(by, hold);
   return hold;
 }
@@ -104,6 +107,10 @@ export function moveGrains(by, point, quaternion, dt) {
 export function releaseGrains(by) {
   const hold = grainHolds.get(by);
   grainHolds.delete(by);
+  if (hold) {
+    if (hold.point.distanceTo(hold.start) > 0.01) commit();
+    else drop();
+  }
   if (!hold || !pours.has(hold.id)) return;
   const v = hold.velocity.clampLength(0, MAX_THROW);
   for (const b of hold.bodies) {
@@ -125,6 +132,45 @@ export function pourCentre(id, out) {
 }
 
 const POINTER = 'pointer'; // (the mouse's hold, as Holds calls it)
+const TURN_PER_PX = 0.01; // radians a handful turns per pixel Select's right button drags it (as a rigid object)
+
+/**
+ * Where grain position `t` of `pour` is drawn (into `out`): where it is, or, while it's being
+ * resized (`pour.preview`: { centre, k }), that far from the preview's centre, × k.
+ */
+export function shownAt(pour, t, out) {
+  out.copy(t);
+  const p = pour?.preview;
+  return p ? out.sub(p.centre).multiplyScalar(p.k).add(p.centre) : out;
+}
+
+/**
+ * Pour `def` resized × `k` about its middle, as it is now: its grains (or cloth's points) where they
+ * are, spread × k, each grain k times as big, a cloth's threads k times as long (its detail ÷ k, so it's
+ * made of as many). `rev` counts up, so it's made again. The same `def` when there's nothing to do.
+ */
+export function resizedPour(def, k) {
+  const pour = pours.get(def.id);
+  if (!pour?.bodies.length) return def;
+  k = THREE.MathUtils.clamp(k, RESIZED_RADIUS.min / pour.radius, RESIZED_RADIUS.max / pour.radius); // (grains or threads too small or big go wild, and can hang the physics)
+  if (Math.abs(k - 1) < 1e-4) return def;
+  const c = pourAnchor(def.id, new THREE.Vector3());
+  const grains = pour.bodies.flatMap((b) => _v.copy(b.translation()).sub(c).multiplyScalar(k).add(c).toArray());
+  const t = (def.transform ? new THREE.Matrix3().fromArray(def.transform) : new THREE.Matrix3()).multiplyScalar(k);
+  return { ...def, linvel: undefined, grains, grainRadius: pour.radius * k, transform: [...t.elements], rev: (def.rev ?? 0) + 1 };
+}
+const RESIZED_RADIUS = { min: 0.002, max: 0.08 }; // m: a grain's (or a cloth's balls') least and most, resized
+
+/**
+ * What pour `id` is resized about (into `out`): its middle across, its bottom
+ * up and down, so it stays standing where it is (grown, not sunk into the floor).
+ */
+export function pourAnchor(id, out) {
+  pourCentre(id, out);
+  const pour = pours.get(id);
+  if (pour?.bodies.length) out.y = Math.min(...pour.bodies.map((b) => b.translation().y));
+  return out;
+}
 
 /**
  * Pointer handlers for pour `id`'s drawn meshes: over it, it's in `pointed`
@@ -132,9 +178,10 @@ const POINTER = 'pointer'; // (the mouse's hold, as Holds calls it)
  * handful (a patch of cloth) and carries it along the pointer's ray, at the
  * distance it was taken from; let go, it's thrown.
  */
-export function useGrainPointer(id, grabs, pointed) {
+export function useGrainPointer(id, grabs, pointed, onTake) {
   const controls = useThree((s) => s.controls);
-  const drag = useRef(null); // { pointerId, ray, distance }
+  const camera = useThree((s) => s.camera);
+  const drag = useRef(null); // { pointerId, ray, distance }; the right button's: { pointerId, turn: true, x, y, point, quaternion }
   useFrame((_, delta) => {
     const d = drag.current;
     if (!d) return;
@@ -143,7 +190,8 @@ export function useGrainPointer(id, grabs, pointed) {
       if (controls) controls.enabled = true;
       return;
     }
-    moveGrains(POINTER, d.ray.at(d.distance, _v.clone()), null, Math.min(delta, 0.1));
+    if (d.turn) moveGrains(POINTER, d.point, d.quaternion, Math.min(delta, 0.1));
+    else moveGrains(POINTER, d.ray.at(d.distance, _v.clone()), null, Math.min(delta, 0.1));
   });
   const letGo = (e) => {
     if (drag.current?.pointerId !== e.pointerId) return;
@@ -156,12 +204,25 @@ export function useGrainPointer(id, grabs, pointed) {
       if (!grabs?.(e) || drag.current) return;
       e.stopPropagation();
       if (!takeGrains(id, POINTER, e.point)) return;
-      drag.current = { pointerId: e.pointerId, ray: e.ray.clone(), distance: e.distance };
+      onTake?.(id); // (Select: selected as it's taken, as a rigid one is on its press)
+      // (the right button: the handful turned where it is, as a rigid object is)
+      drag.current =
+        e.button === 2
+          ? { pointerId: e.pointerId, turn: true, x: e.nativeEvent?.clientX ?? 0, y: e.nativeEvent?.clientY ?? 0, point: e.point.clone(), quaternion: new THREE.Quaternion() }
+          : { pointerId: e.pointerId, ray: e.ray.clone(), distance: e.distance };
       e.target?.setPointerCapture?.(e.pointerId);
       if (controls) controls.enabled = false;
     },
     onPointerMove: (e) => {
-      if (drag.current && drag.current.pointerId === e.pointerId) drag.current.ray.copy(e.ray); // (the camera moving re-runs hover with no pointerId)
+      const d = drag.current;
+      if (d?.turn && d.pointerId === e.pointerId && e.nativeEvent) {
+        // across, about the world's up; up and down, about the screen's across (as turnHeld turns a rigid one)
+        const { clientX: x, clientY: y } = e.nativeEvent;
+        d.quaternion.premultiply(_q.setFromAxisAngle(_v.set(0, 1, 0), (x - d.x) * TURN_PER_PX));
+        d.quaternion.premultiply(_q.setFromAxisAngle(_v.set(1, 0, 0).applyQuaternion(camera.quaternion), (y - d.y) * TURN_PER_PX));
+        d.x = x;
+        d.y = y;
+      } else if (d && d.pointerId === e.pointerId) d.ray.copy(e.ray); // (the camera moving re-runs hover with no pointerId)
     },
     onPointerUp: letGo,
     onPointerCancel: letGo,

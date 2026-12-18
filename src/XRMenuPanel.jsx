@@ -103,16 +103,19 @@ function sliderValueAt(item, r, px) {
   return snapToSlider(item.slider, min + clamp((px - x0) / (x1 - x0), 0, 1) * (max - min));
 }
 
-function panelWidth(title, labels, choices, sliderLabels, corner) {
+function panelWidth(title, labels, choices, sliderLabels, halfLabels, corner) {
   // the settings sit indented in their groups, and their choices further, two to a row
-  const button = OPTION_INDENT + INSET + ICON + ICON_GAP + Math.max(0, ...labels.map(labelWidth)) + ICON_GAP + TRAILING + INSET;
+  const full = labels.filter((l) => !halfLabels.includes(l));
+  const button = OPTION_INDENT + INSET + ICON + ICON_GAP + Math.max(0, ...full.map(labelWidth)) + ICON_GAP + TRAILING + INSET;
+  // half-width settings: two of the widest side by side
+  const halfRow = halfLabels.length ? OPTION_INDENT + 2 * (INSET + ICON + ICON_GAP + Math.max(...halfLabels.map(labelWidth)) + INSET) + GAP : 0;
   // a slider: its label, then its track
   const slider = OPTION_INDENT + Math.max(0, ...sliderLabels.map((l) => INSET + ICON + ICON_GAP + labelWidth(l) + 24 + TRACK + KNOB + INSET));
   const choiceWidth = ({ label, icon }) => textWidth(label, OPTION_FONT) + (icon ? OPTION_ICON + OPTION_ICON_GAP : 0);
   const choice = 2 * INSET + CHECK + 10 + Math.max(0, ...choices.map(choiceWidth));
   const choiceRow = 2 * OPTION_INDENT + 2 * choice + OPTION_GAP;
   const titleRow = TOGGLE + 24 + textWidth(title, TITLE_FONT) + (corner ? 24 + cornerWidth(corner) : 0);
-  return Math.ceil(2 * PAD + Math.max(button, slider, choiceRow, titleRow));
+  return Math.ceil(2 * PAD + Math.max(button, halfRow, slider, choiceRow, titleRow));
 }
 
 /** Where the settings start, beneath the title and status line. */
@@ -132,7 +135,22 @@ function layout(toggleId, open, items, lines, panelW, lists = true) {
   // dropdown's choices go beneath, indented
   const place = (list, x) => {
     const w = panelW - PAD - x;
+    const halfW = (w - GAP) / 2;
+    let halfRow = null; // a row with one half-width setting in it so far: its y
     for (const item of list) {
+      if (item.half) {
+        // half-width settings (Physics' Allow toggles): two to a row
+        if (halfRow !== null) {
+          rects.push({ id: item.id, item, x: x + halfW + GAP, y: halfRow, w: halfW, h: BUTTON_H });
+          halfRow = null;
+          continue;
+        }
+        rects.push({ id: item.id, item, x, y, w: halfW, h: BUTTON_H });
+        halfRow = y;
+        y += BUTTON_H + GAP;
+        continue;
+      }
+      halfRow = null;
       rects.push({ id: item.id, item, x, y, w, h: BUTTON_H });
       y += BUTTON_H + GAP;
       if (!lists) continue;
@@ -148,14 +166,17 @@ function layout(toggleId, open, items, lines, panelW, lists = true) {
       if (!item.dropdown?.open) continue;
       const optionW = (w - OPTION_INDENT - OPTION_GAP) / 2;
       item.dropdown.options.forEach((option, i) => {
-        rects.push({
+        const r = {
           id: option.id,
           option,
           x: x + OPTION_INDENT + (i % 2) * (optionW + OPTION_GAP),
           y: y + Math.floor(i / 2) * (OPTION_H + OPTION_GAP),
           w: optionW,
           h: OPTION_H,
-        });
+        };
+        // an imported model's X, at the choice's right end (before it, so a press there finds the X; the choice draws it)
+        if (option.remove) rects.push({ id: option.remove.id, remove: option, x: r.x + r.w - OPTION_H, y: r.y, w: OPTION_H, h: OPTION_H });
+        rects.push(r);
       });
       y += Math.ceil(item.dropdown.options.length / 2) * (OPTION_H + OPTION_GAP) + GAP - OPTION_GAP;
     }
@@ -255,9 +276,10 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
   const lines = status ? 1 : 0;
   const panelW = useMemo(() => {
     const settings = settingItems(items);
-    const choices = settings.flatMap((item) => item.dropdown?.options ?? []);
-    const sliderLabels = (labels ?? []).filter((l) => settings.some((i) => i.slider && splitLabel(i.label).name === splitLabel(l).name));
-    return panelWidth(title, labels ?? settings.map((i) => i.label), choices, sliderLabels, corner);
+    const choices = settings.flatMap((item) => item.dropdown?.options ?? []).filter((o) => !o.remove); // (an imported model's name is cut short, not widening it)
+    const all = labels ?? settings.map((i) => i.label);
+    const like = (test) => all.filter((l) => settings.some((i) => test(i) && splitLabel(i.label).name === splitLabel(l).name));
+    return panelWidth(title, all, choices, like((i) => i.slider), like((i) => i.half), corner);
   }, [title, labels, items, corner?.widest]); // eslint-disable-line react-hooks/exhaustive-deps
   // { w, h } in canvas px, dragged to with the grip: the width, and the height it may grow to
   const [size, setSize] = useState(null);
@@ -367,6 +389,7 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x, r.y, r.w, r.h);
         continue;
       }
+      if (r.remove) continue; // (drawn with its choice)
       if (r.option) {
         // a choice in an open dropdown: smaller, the current one lit and ticked
         const { option } = r;
@@ -386,11 +409,25 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         }
         ctx.fillStyle = '#ffffff';
         ctx.font = OPTION_FONT;
-        const room = r.x + r.w - INSET - tx - (option.selected ? CHECK + 10 : 0);
+        // (an imported model: its X at the right end, lit red when pointed at)
+        const end = r.x + r.w - (option.remove ? r.h : 0);
+        if (option.remove) {
+          const xHot = option.remove.id === hovered;
+          if (xHot) {
+            roundRect(ctx, end + 6, r.y + 6, r.h - 12, r.h - 12, 10);
+            ctx.fillStyle = 'rgba(255, 90, 90, 0.45)';
+            ctx.fill();
+          }
+          const x = iconImage('remove', redraw);
+          ctx.globalAlpha = xHot ? 1 : 0.6;
+          if (x.complete && x.naturalWidth) ctx.drawImage(x, end + (r.h - CHECK) / 2, r.y + (r.h - CHECK) / 2, CHECK, CHECK);
+          ctx.globalAlpha = 1;
+        }
+        const room = end - INSET - tx - (option.selected ? CHECK + 10 : 0);
         centredText(ctx, fit(ctx, option.label, room), tx, r.y + r.h / 2);
         if (option.selected) {
           const check = iconImage('check', redraw);
-          if (check.complete && check.naturalWidth) ctx.drawImage(check, r.x + r.w - INSET - CHECK, r.y + (r.h - CHECK) / 2, CHECK, CHECK);
+          if (check.complete && check.naturalWidth) ctx.drawImage(check, end - INSET - CHECK, r.y + (r.h - CHECK) / 2, CHECK, CHECK);
         }
         ctx.globalAlpha = 1;
         continue;

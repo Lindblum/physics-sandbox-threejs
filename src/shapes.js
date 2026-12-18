@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // The shapes the Tools make, real size: a 10 cm cube, a 10 cm ball, a
-// cylinder 10 cm across and tall, a ring 14 cm across, and polyhedra 15 cm
+// cylinder 10 cm across and tall, a ring 14 cm across, a bowl (a hollow
+// hemisphere) 14 cm across, and polyhedra 15 cm
 // across their points. Each:
 //   geometry   flat-shaded (the ball smooth), its UVs in metres (each face
 //              mapped from its own plane), so textures keep their real size
@@ -21,6 +23,7 @@ export const CUBE_SIZE = 0.1; // m along an edge
 export const SPHERE_RADIUS = 0.05; // m
 export const CYLINDER = { radius: 0.05, height: 0.1 }; // m
 export const TORUS = { radius: 0.05, tube: 0.02 }; // m: the ring's, and its tube's (lying flat)
+export const BOWL = { radius: 0.07, wall: 0.006, bands: 6, around: 12 }; // m: a hollow hemisphere's outside radius and wall; its collider's pieces, bands down from the rim × round it
 const POLY_RADIUS = 0.075; // m from the centre to the farthest point
 const RING_PIECES = 16; // short tubes round the ring, each convex
 
@@ -344,12 +347,83 @@ function torus() {
   };
 }
 
+/**
+ * A hollow hemisphere, a bowl: open at the top, its wall BOWL.wall thick, a flat rim. Centred on its
+ * box (the rim R/2 above the centre, the bottom R/2 below). Collides as pieces of its wall (bands down
+ * from the rim, cut round it), each convex.
+ */
+function bowl() {
+  const { radius: R, wall: t, bands, around } = BOWL;
+  const r = R - t;
+  const lift = R / 2; // (the rim's height over the centre)
+  const arc = (radius, from, to, n) =>
+    Array.from({ length: n + 1 }, (_, i) => {
+      const a = from + ((to - from) * i) / n; // down from the rim
+      return new THREE.Vector2(Math.max(radius * Math.cos(a), 1e-6), lift - radius * Math.sin(a));
+    });
+  // three lathes (each its own normals, so the rim's corners stay sharp), their profiles drawn so they face out
+  const lathe = (points, along) => {
+    const g = new THREE.LatheGeometry(points, 48);
+    const uv = g.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2 * Math.PI * R, uv.getY(i) * along); // (in metres)
+    return g;
+  };
+  const geometry = mergeGeometries([
+    lathe(arc(R, Math.PI / 2, 0, 24), (Math.PI / 2) * R), // outside: bottom up to the rim
+    lathe([new THREE.Vector2(R, lift), new THREE.Vector2(r, lift)], t), // the rim, inward
+    lathe(arc(r, 0, Math.PI / 2, 24), (Math.PI / 2) * r), // inside: rim down to the bottom
+  ]);
+  const surface = mergeGeometries(
+    [
+      new THREE.LatheGeometry(arc(R, Math.PI / 2, 0, 4), 12),
+      new THREE.LatheGeometry([new THREE.Vector2(R, lift), new THREE.Vector2(r, lift)], 12),
+      new THREE.LatheGeometry(arc(r, 0, Math.PI / 2, 4), 12),
+    ].map((g) => g.deleteAttribute('uv').deleteAttribute('normal')),
+  );
+  const at = (radius, a, b) => v3(radius * Math.cos(a) * Math.cos(b), lift - radius * Math.sin(a), radius * Math.cos(a) * Math.sin(b));
+  const pieces = [];
+  for (let i = 0; i < bands; i++)
+    for (let j = 0; j < around; j++) {
+      const a0 = ((Math.PI / 2) * i) / bands;
+      const a1 = ((Math.PI / 2) * (i + 1)) / bands;
+      const b0 = (2 * Math.PI * j) / around;
+      const b1 = (2 * Math.PI * (j + 1)) / around;
+      const am = (a0 + a1) / 2;
+      const bm = (b0 + b1) / 2;
+      // its corners, inside and out, and the outside's middle (so the bulge isn't cut flat)
+      pieces.push([...[R, r].flatMap((d) => [at(d, a0, b0), at(d, a0, b1), at(d, a1, b0), at(d, a1, b1)]), at(R, am, bm), at(R, am, b0), at(R, am, b1), at(R, a0, bm), at(R, a1, bm)]);
+    }
+  const volume = (2 / 3) * Math.PI * (R ** 3 - r ** 3);
+  return {
+    id: 'hollowHemisphere',
+    label: 'Hollow Hemisphere',
+    geometry,
+    surface,
+    pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
+    hull: pieces,
+    distance: (p) => {
+      const y = p.y - lift;
+      if (y <= 0) return Math.abs(Math.hypot(p.x, y, p.z) - (r + t / 2)) - t / 2; // the wall
+      const out = Math.hypot(p.x, p.z);
+      return Math.hypot(Math.max(r - out, 0, out - R), y); // above: from the rim
+    },
+    half: R / 2,
+    volume,
+    radius: Math.hypot(R, lift),
+    size: Math.cbrt(volume),
+    area: Math.PI * R * R * 0.75,
+    drag: 1.1,
+    icon: svg('M3.75 10c0 1.24 3.7 2.25 8.25 2.25s8.25-1.01 8.25-2.25S16.55 7.75 12 7.75 3.75 8.76 3.75 10ZM3.75 10c0 4.56 3.7 8.25 8.25 8.25s8.25-3.69 8.25-8.25'),
+  };
+}
+
 export const SHAPES = Object.fromEntries(
   [
     cube(),
     sphere(),
     cylinder(),
     torus(),
+    bowl(),
     convex('tetrahedron', 'Tetrahedron', pointsOf(new THREE.TetrahedronGeometry(1))),
     convex('octahedron', 'Octahedron', pointsOf(new THREE.OctahedronGeometry(1))),
     convex('icosahedron', 'Icosahedron', pointsOf(new THREE.IcosahedronGeometry(1))),
@@ -408,19 +482,139 @@ export function transformedShape(id, transform) {
   return result;
 }
 
-// a shape's wireframe, for showing where it would go: its edges (the round
-// ones drawn from a coarser mesh, so their lines are a lattice, not a blur)
+// a shape's wireframe, for showing where it would go: its edges, by the angle between their two faces.
+// Those 120° or sharper (the faces' normals 60° or more apart) show on its near side, where a face
+// of theirs looks toward the eye (not behind it); open borders always; the rest only on its outline,
+// where one face looks toward the eye and the other away (see wireAt)
+const SHARP_EDGE = THREE.MathUtils.degToRad(60); // between the normals: a 120° edge
 const wires = new Map();
-export function wireOf(id) {
-  if (wires.has(id)) return wires.get(id);
-  const coarse = {
-    sphere: () => new THREE.SphereGeometry(SPHERE_RADIUS, 16, 10),
-    cylinder: () => new THREE.CylinderGeometry(CYLINDER.radius, CYLINDER.radius, CYLINDER.height, 16),
-    torus: () => new THREE.TorusGeometry(TORUS.radius, TORUS.tube, 8, 24).rotateX(Math.PI / 2),
-  }[id];
-  const wire = new THREE.EdgesGeometry(coarse ? coarse() : shapeOf(id).geometry, 10);
-  wires.set(id, wire);
-  return wire;
+/**
+ * Shape `id`'s edges, in its own metres: { sharp, soft }, Float32Arrays of 12 a segment (its ends,
+ * then its two faces' normals; a sharp edge without two faces, a border, has both normals 0).
+ */
+export function edgesOf(id) {
+  if (!wires.has(id)) wires.set(id, edgesOfGeometry(shapeOf(id).geometry));
+  return wires.get(id);
+}
+
+const colliderWires = new Map();
+/** Shape `id`'s collider's edges (each convex piece's, as edgesOf's), in its own metres: Show Collision Mesh's. */
+export function colliderEdgesOf(id) {
+  if (colliderWires.has(id)) return colliderWires.get(id);
+  const parts = shapeOf(id).hull.map((piece) => {
+    const g = new ConvexGeometry(piece);
+    const e = edgesOfGeometry(g);
+    g.dispose();
+    return e;
+  });
+  const join = (key) => {
+    const out = new Float32Array(parts.reduce((n, e) => n + e[key].length, 0));
+    let at = 0;
+    for (const e of parts) {
+      out.set(e[key], at);
+      at += e[key].length;
+    }
+    return out;
+  };
+  const result = { sharp: join('sharp'), soft: join('soft') };
+  colliderWires.set(id, result);
+  return result;
+}
+
+/** `source`'s edges, as edgesOf's. */
+function edgesOfGeometry(source) {
+  const positions = source.getAttribute('position');
+  const index = source.index;
+  const count = index ? index.count : positions.count;
+  // the corners, welded where they meet (a sphere's seam, a cube's faces), so each edge has both its faces
+  const weld = new Map();
+  const corner = [];
+  const points = [];
+  for (let i = 0; i < positions.count; i++) {
+    const key = `${Math.round(positions.getX(i) * 1e5)},${Math.round(positions.getY(i) * 1e5)},${Math.round(positions.getZ(i) * 1e5)}`;
+    if (!weld.has(key)) {
+      weld.set(key, points.length);
+      points.push(new THREE.Vector3().fromBufferAttribute(positions, i));
+    }
+    corner.push(weld.get(key));
+  }
+  const edges = new Map(); // "a,b" (a < b) -> [normal, …]
+  const _ab = new THREE.Vector3();
+  const _ac = new THREE.Vector3();
+  for (let t = 0; t + 2 < count; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => corner[index ? index.getX(t + k) : t + k]);
+    if (a === b || b === c || a === c) continue;
+    const n = _ab.subVectors(points[b], points[a]).cross(_ac.subVectors(points[c], points[a])).clone();
+    if (n.lengthSq() < 1e-16) continue;
+    n.normalize();
+    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+      const key = p < q ? `${p},${q}` : `${q},${p}`;
+      if (!edges.has(key)) edges.set(key, []);
+      edges.get(key).push(n);
+    }
+  }
+  const sharp = [];
+  const soft = [];
+  for (const [key, normals] of edges) {
+    const [a, b] = key.split(',').map(Number).map((i) => points[i]);
+    if (normals.length === 2 && normals[0].angleTo(normals[1]) < SHARP_EDGE) soft.push(a.x, a.y, a.z, b.x, b.y, b.z, ...normals[0].toArray(), ...normals[1].toArray());
+    else if (normals.length !== 2) sharp.push(a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 0, 0, 0, 0);
+    else if (normals[0].dot(normals[1]) > -0.999) sharp.push(a.x, a.y, a.z, b.x, b.y, b.z, ...normals[0].toArray(), ...normals[1].toArray()); // (not a face folded flat back on itself)
+  }
+  return { sharp: new Float32Array(sharp), soft: new Float32Array(soft) };
+}
+
+const _eye = new THREE.Vector3();
+/**
+ * Fills `geometry` (LineSegments, made by wireGeometry) with shape `id`'s wireframe as seen from `eye`
+ * (in the shape's own frame): its sharp edges on the near side and its outline, measured along for dashed lines.
+ */
+export function wireAt(geometry, id, eye, farSide = false) {
+  wireOf(geometry, edgesOf(id), eye, farSide);
+}
+
+/**
+ * Fills `geometry` with `edges` (edgesOf's, or colliderEdgesOf's) as seen from `eye`, as wireAt does;
+ * with `farSide`, the sharp edges on the far side too.
+ */
+export function wireOf(geometry, edges, eye, farSide = false) {
+  const { sharp, soft } = edges;
+  const need = ((sharp.length + soft.length) / 12) * 6;
+  let position = geometry.getAttribute('position');
+  if (!position || position.array.length < need) {
+    position = new THREE.BufferAttribute(new Float32Array(Math.max(need, 6)), 3);
+    geometry.setAttribute('position', position);
+    geometry.setAttribute('lineDistance', new THREE.BufferAttribute(new Float32Array(Math.max(need, 6) / 3), 1));
+  }
+  const p = position.array;
+  let n = 0;
+  /** The eye's side of edge `i`'s two faces' planes (from its middle), when `keep(s1, s2)`: the edge added. */
+  const add = (e, i, keep) => {
+    const x = eye.x - (e[i] + e[i + 3]) / 2;
+    const y = eye.y - (e[i + 1] + e[i + 4]) / 2;
+    const z = eye.z - (e[i + 2] + e[i + 5]) / 2;
+    const s1 = e[i + 6] * x + e[i + 7] * y + e[i + 8] * z;
+    const s2 = e[i + 9] * x + e[i + 10] * y + e[i + 11] * z;
+    if (!keep(s1, s2, e[i + 6] === 0 && e[i + 7] === 0 && e[i + 8] === 0)) return;
+    for (let k = 0; k < 6; k++) p[n + k] = e[i + k];
+    n += 6;
+  };
+  // sharp: a border always; else where either face looks toward the eye (the near side), or all of them (farSide)
+  for (let i = 0; i < sharp.length; i += 12) add(sharp, i, (s1, s2, border) => farSide || border || s1 > 0 || s2 > 0);
+  // soft: on the outline only, one face toward the eye and the other away
+  for (let i = 0; i < soft.length; i += 12) add(soft, i, (s1, s2) => s1 * s2 < 0);
+  // each segment measured on from the last, as LineSegments.computeLineDistances does
+  const d = geometry.getAttribute('lineDistance').array;
+  let along = 0;
+  for (let v = 0; v < n / 3; v += 2) {
+    d[v] = along;
+    along += Math.hypot(p[v * 3 + 3] - p[v * 3], p[v * 3 + 4] - p[v * 3 + 1], p[v * 3 + 5] - p[v * 3 + 2]);
+    d[v + 1] = along;
+  }
+  geometry.setDrawRange(0, n / 3);
+  position.needsUpdate = true;
+  geometry.getAttribute('lineDistance').needsUpdate = true;
+  geometry.computeBoundingSphere();
 }
 
 /**
@@ -433,4 +627,214 @@ export function restingPosition(id, transform, point, normal) {
   const m = transform ? transformedShape(id, transform) : shapeOf(id);
   const reach = Math.abs(normal.y) > 0.7 ? m.half : m.radius;
   return point.clone().addScaledVector(normal, reach + 0.005);
+}
+
+const IMPORT_HULL_POINTS = 4000; // the most of an imported model's points its overall hull is found from (spread through them)
+const DECOMPOSE = { cells: 24, least: 8, pieces: 128 }; // an imported model's collider: voxels across its longest side (fewer, down to `least`, while it'd take more than `pieces` boxes)
+
+/**
+ * A low-resolution collision mesh for `geometry` (a triangle soup), as convex pieces that keep its hollows
+ * (holes, slots, the gaps between teeth): it's voxelized, `cells` across its longest side (each a
+ * triangle touches being its surface), filled where the outside can't reach (an open mesh: its shell
+ * alone), the solid merged into as few boxes as it greedily can, and each box trimmed to the model's
+ * convex `hull` (so a rounded outside stays round, not stepped). Coarser, until it takes no more than
+ * `DECOMPOSE.pieces` boxes. Returns the pieces, each a Vector3 array.
+ */
+function decompose(geometry, hull) {
+  geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox;
+  const size = new THREE.Vector3().subVectors(max, min);
+  const planes = planesOf(hull);
+  for (let cells = DECOMPOSE.cells; ; cells = Math.max(DECOMPOSE.least, Math.floor(cells * 0.8))) {
+    const cell = Math.max(size.x, size.y, size.z) / cells;
+    const boxes = solidBoxes(geometry, min, size, cell);
+    if (boxes.length <= DECOMPOSE.pieces || cells === DECOMPOSE.least) return boxes.map((box) => trimmed(box, planes)).filter((piece) => piece.length >= 4);
+  }
+}
+
+/** `geometry`'s solid as boxes, `cell` voxels from `min` (a cell's margin round): each { min, max } (Vector3). */
+function solidBoxes(geometry, min, size, cell) {
+  const [nx, ny, nz] = [size.x, size.y, size.z].map((s) => Math.ceil(s / cell - 1e-6) + 2);
+  const origin = min.clone().subScalar(cell); // (a cell of outside all round, for the flood to start in)
+  const at = (x, y, z) => x + nx * (y + ny * z);
+  const SURFACE = 1;
+  const OUTSIDE = 2;
+  const grid = new Uint8Array(nx * ny * nz);
+  // the surface: each triangle sampled finer than half a cell
+  const pos = geometry.getAttribute('position');
+  const index = geometry.index;
+  const count = index ? index.count : pos.count;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const mark = (x, y, z) => {
+    const i = Math.floor((x - origin.x) / cell);
+    const j = Math.floor((y - origin.y) / cell);
+    const k = Math.floor((z - origin.z) / cell);
+    if (i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz) grid[at(i, j, k)] = SURFACE;
+  };
+  for (let t = 0; t + 2 < count; t += 3) {
+    a.fromBufferAttribute(pos, index ? index.getX(t) : t);
+    b.fromBufferAttribute(pos, index ? index.getX(t + 1) : t + 1);
+    c.fromBufferAttribute(pos, index ? index.getX(t + 2) : t + 2);
+    const n = Math.max(1, Math.ceil(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) / (cell * 0.5)));
+    for (let u = 0; u <= n; u++)
+      for (let v = 0; u + v <= n; v++) {
+        const [wu, wv] = [u / n, v / n];
+        const wa = 1 - wu - wv;
+        mark(a.x * wa + b.x * wu + c.x * wv, a.y * wa + b.y * wu + c.y * wv, a.z * wa + b.z * wu + c.z * wv);
+      }
+  }
+  // the outside: flooded from a corner through what isn't surface
+  const queue = new Int32Array(nx * ny * nz);
+  let head = 0;
+  let tail = 0;
+  grid[0] = OUTSIDE;
+  queue[tail++] = 0;
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % nx;
+    const y = Math.floor(i / nx) % ny;
+    const z = Math.floor(i / (nx * ny));
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const [X, Y, Z] = [x + dx, y + dy, z + dz];
+      if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz) continue;
+      const j = at(X, Y, Z);
+      if (grid[j]) continue;
+      grid[j] = OUTSIDE;
+      queue[tail++] = j;
+    }
+  }
+  // the rest is solid: merged greedily into boxes, along x, then y, then z
+  const used = new Uint8Array(nx * ny * nz);
+  const free = (x, y, z) => grid[at(x, y, z)] !== OUTSIDE && !used[at(x, y, z)];
+  const boxes = [];
+  for (let z = 0; z < nz; z++)
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        if (!free(x, y, z)) continue;
+        let x1 = x + 1;
+        while (x1 < nx && free(x1, y, z)) x1++;
+        let y1 = y + 1;
+        const row = (Y, Z) => {
+          for (let X = x; X < x1; X++) if (!free(X, Y, Z)) return false;
+          return true;
+        };
+        while (y1 < ny && row(y1, z)) y1++;
+        let z1 = z + 1;
+        const slab = (Z) => {
+          for (let Y = y; Y < y1; Y++) if (!row(Y, Z)) return false;
+          return true;
+        };
+        while (z1 < nz && slab(z1)) z1++;
+        for (let Z = z; Z < z1; Z++) for (let Y = y; Y < y1; Y++) for (let X = x; X < x1; X++) used[at(X, Y, Z)] = 1;
+        boxes.push({ min: v3(x, y, z).multiplyScalar(cell).add(origin), max: v3(x1, y1, z1).multiplyScalar(cell).add(origin) });
+      }
+  return boxes;
+}
+
+/** Box `box` ({ min, max }) cut down to the convex hull `planes` ({ n, d }: inside, n·p ≤ d): its corners (Vector3s). */
+function trimmed(box, planes) {
+  const { min: l, max: h } = box;
+  const corner = (x, y, z) => v3(x ? h.x : l.x, y ? h.y : l.y, z ? h.z : l.z);
+  // the box as faces, each a polygon of corners
+  let faces = [
+    [[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]],
+    [[1, 0, 0], [1, 0, 1], [1, 1, 1], [1, 1, 0]],
+    [[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 0, 0]],
+    [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+    [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+    [[0, 0, 1], [0, 1, 1], [1, 1, 1], [1, 0, 1]],
+  ].map((face) => face.map(([x, y, z]) => corner(x, y, z)));
+  const EPS = 1e-7;
+  for (const { n, d } of planes) {
+    if (faces.every((face) => face.every((p) => n.dot(p) - d <= EPS))) continue;
+    // each face clipped to the plane's inside (Sutherland–Hodgman), and the cut closed with a face of its own
+    const cut = [];
+    const next = [];
+    for (const face of faces) {
+      const out = [];
+      for (let i = 0; i < face.length; i++) {
+        const p = face[i];
+        const q = face[(i + 1) % face.length];
+        const dp = n.dot(p) - d;
+        const dq = n.dot(q) - d;
+        if (dp <= EPS) out.push(p);
+        if ((dp <= EPS) !== (dq <= EPS)) {
+          const x = p.clone().lerp(q, dp / (dp - dq));
+          out.push(x);
+          cut.push(x);
+        }
+      }
+      if (out.length >= 3) next.push(out);
+    }
+    if (cut.length >= 3) {
+      const centre = cut.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(cut.length);
+      const u = new THREE.Vector3().subVectors(cut[0], centre).normalize();
+      const w = new THREE.Vector3().crossVectors(n, u);
+      cut.sort((p, q) => Math.atan2(_cutA.subVectors(p, centre).dot(w), _cutA.dot(u)) - Math.atan2(_cutB.subVectors(q, centre).dot(w), _cutB.dot(u)));
+      next.push(cut);
+    }
+    faces = next;
+    if (!faces.length) return [];
+  }
+  // its corners, each once
+  const points = [];
+  for (const face of faces) for (const p of face) if (!points.some((q) => q.distanceToSquared(p) < 1e-14)) points.push(p);
+  return points;
+}
+const _cutA = new THREE.Vector3();
+const _cutB = new THREE.Vector3();
+
+/**
+ * An imported model (imports.js) made a shape and added to SHAPES as `id`:
+ * `geometry`, a triangle soup of positions in the file's own units, centred on
+ * its bounds and sized 15 cm across its farthest points (as the polyhedra).
+ * Its collider is a low-resolution collision mesh of convex pieces (see
+ * decompose), which keeps its holes and hollows; its volume and resting height
+ * are theirs (the file's mesh needn't be closed). Throws if it's flat (no volume
+ * to collide with).
+ */
+export function importedShape(id, label, geometry) {
+  geometry.computeBoundingBox();
+  const centre = geometry.boundingBox.getCenter(new THREE.Vector3());
+  geometry.translate(-centre.x, -centre.y, -centre.z);
+  const pos = geometry.getAttribute('position');
+  let far = 0;
+  for (let i = 0; i < pos.count; i++) far = Math.max(far, Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i)));
+  if (!(far > 0)) throw new Error('It has no size');
+  geometry.scale(POLY_RADIUS / far, POLY_RADIUS / far, POLY_RADIUS / far);
+  const step = Math.max(1, Math.floor(pos.count / IMPORT_HULL_POINTS));
+  const sample = [];
+  for (let i = 0; i < pos.count; i += step) sample.push(v3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+  const hullGeometry = new ConvexGeometry(sample);
+  const hull = pointsOf(hullGeometry);
+  if (!(volumeOf(hullGeometry) > 1e-8) || hull.length < 4) throw new Error("It's flat: nothing to collide with");
+  let pieces = decompose(geometry, hull);
+  let volume = pieces.reduce((v, piece) => v + volumeOf(new ConvexGeometry(piece)), 0);
+  if (!(volume > 1e-8)) [pieces, volume] = [[hull], volumeOf(hullGeometry)]; // (nothing solid found: its hull, as before)
+  geometry.computeVertexNormals();
+  planarUVs(geometry);
+  const planes = pieces.map(planesOf);
+  const all = pieces.flat();
+  const shape = {
+    id,
+    label,
+    geometry,
+    pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
+    hull: pieces,
+    distance: (p) => planesDistance(planes, p),
+    half: -Math.min(...all.map((p) => p.y)),
+    volume,
+    radius: Math.max(...all.map((p) => p.length())),
+    size: Math.cbrt(volume),
+    area: Math.PI * ((3 * volume) / (4 * Math.PI)) ** (2 / 3),
+    drag: 0.8,
+    imported: true,
+    surface: hullGeometry, // (what cloth and soft bodies of it are made from: closed, and not too fine)
+  };
+  SHAPES[id] = shape;
+  wires.delete(id); // (made again under the same id: its edges found again)
+  colliderWires.delete(id);
+  return shape;
 }

@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AIR_DENSITY } from './materials.js';
 import { CUBE_SIZE, CYLINDER, SPHERE_RADIUS, TORUS, shapeOf } from './shapes.js';
-import { BOUNCE_MIN, GROUPS, lookMaterial, onLooksChanged } from './Physics.jsx';
-import { pours, useGrainPointer } from './grains.js';
+import { BOUNCE_MIN, GROUPS, lookMaterial, onLooksChanged, paintedLook } from './Physics.jsx';
+import { pours, shownAt, useGrainPointer } from './grains.js';
 
 // Cloth and soft bodies: shapes whose surface is a mesh of points, each a
 // small ball in Rapier, each held to its neighbours by a thread (a rope joint:
@@ -57,14 +57,15 @@ onLooksChanged(() => {
   for (const look of looks.values()) look.dispose();
   looks.clear();
 });
-/** The material's look, both sides showing (a squashed shell shows its inside). */
-function clothLook(material) {
-  if (!looks.has(material.id)) {
-    const look = lookMaterial(material);
+/** The material's look (painted `color` with the Color tool, if it has been), both sides showing (a squashed shell shows its inside). */
+function clothLook(material, color) {
+  const key = `${material.id}:${color ?? ''}`;
+  if (!looks.has(key)) {
+    const look = color ? paintedLook(material, 0, color).clone() : lookMaterial(material);
     look.side = THREE.DoubleSide;
-    looks.set(material.id, look);
+    looks.set(key, look);
   }
-  return looks.get(material.id);
+  return looks.get(key);
 }
 
 /** A shape's surface, coarse, as points (merged) and triangles (outward), to subdivide. */
@@ -75,7 +76,7 @@ function baseSurface(id) {
     cylinder: () => new THREE.CylinderGeometry(CYLINDER.radius, CYLINDER.radius, CYLINDER.height, 12, 1),
     torus: () => new THREE.TorusGeometry(TORUS.radius, TORUS.tube, 6, 16).rotateX(Math.PI / 2),
   }[id];
-  const g = coarse ? coarse() : shapeOf(id).geometry.clone();
+  const g = coarse ? coarse() : (shapeOf(id).surface ?? shapeOf(id).geometry).clone();
   for (const name of Object.keys(g.attributes)) if (name !== 'position') g.deleteAttribute(name);
   const merged = mergeVertices(g, 1e-5);
   const pos = merged.getAttribute('position');
@@ -131,7 +132,9 @@ export function clothMesh(def, detail) {
   let surface = baseSurface(def.shape);
   if (t) for (const p of surface.points) p.applyMatrix3(t);
   const longest = (s) => Math.max(...edgesOf(s.triangles).map(([a, b]) => s.points[a].distanceTo(s.points[b])));
-  while (longest(surface) > CLOTH_EDGE / detail && surface.points.length * 4 <= MAX_POINTS) surface = subdivide(surface);
+  // (its points given, from a saved scene or resized: made of as many, whatever its size now)
+  const given = def.grains ? def.grains.length / 3 : 0;
+  while ((given ? surface.points.length < given : longest(surface) > CLOTH_EDGE / detail) && surface.points.length * 4 <= MAX_POINTS) surface = subdivide(surface);
   const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(...def.rotation));
   const at = new THREE.Vector3(...def.position);
   let points = surface.points.map((p) => p.clone().applyQuaternion(turn).add(at));
@@ -155,6 +158,7 @@ function volumeOf(points, triangles) {
   return Math.abs(v);
 }
 const _c = new THREE.Vector3();
+const _t = new THREE.Vector3();
 const _g = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _m = new THREE.Matrix3();
@@ -317,7 +321,7 @@ function surfaceGeometry(mesh) {
  * `onClick(e, id)`: the tools; `grabs(e)`: whether a pointer press may pick
  * it up; `pointed`: pointer id -> object id (for labels); `detail`: Physics → Cloth Detail.
  */
-export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, grabs, pointed, detail }) {
+export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, onTake, grabs, pointed, detail }) {
   const { world, rapier } = useRapier();
   const drawn = useRef(null);
   const mesh = useMemo(() => clothMesh(def, def.clothDetail ?? detail), [def.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -353,7 +357,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
     });
     // the threads, each as long as it was made (a film has none: it flows)
     if (!film) mesh.edges.forEach(([a, b], i) => world.createImpulseJoint(rapier.JointData.rope(mesh.rest[i], { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }), bodies[a], bodies[b], true));
-    const pour = { def, material, radius: mesh.radius, volume: mesh.volume, bodies, meshes: () => [drawn.current] };
+    const pour = { def, material, radius: mesh.radius, volume: mesh.volume, detail: def.clothDetail ?? detail, bodies, meshes: () => [drawn.current] };
     pours.set(def.id, pour);
     fluidGrains.set(def.id, {
       material,
@@ -432,7 +436,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
       drawn.current?.position.copy(c);
     }
     pour.bodies.forEach((b, i) => {
-      const t = b.translation();
+      const t = shownAt(pour, b.translation(), _t); // (being resized: drawn at the size it'll be)
       pos.setXYZ(i, t.x - c.x, t.y - c.y, t.z - c.z);
     });
     pos.needsUpdate = true;
@@ -440,13 +444,13 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, gra
     geometry.computeBoundingSphere();
   });
 
-  const handlers = useGrainPointer(def.id, grabs, pointed);
+  const handlers = useGrainPointer(def.id, grabs, pointed, onTake);
   return (
     <mesh
       ref={drawn}
       userData={{ pourId: def.id }}
       geometry={geometry}
-      material={clothLook(material)}
+      material={clothLook(material, def.color)}
       castShadow={material.look.opacity > 0.3}
       receiveShadow
       frustumCulled={false}

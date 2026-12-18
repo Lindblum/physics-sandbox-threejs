@@ -16,6 +16,10 @@ import * as THREE from 'three';
 // about X), with a double cone at its middle pointing both ways along it.
 // Dragging a cone the same ways turns the object about that axis, round its
 // middle, as far round as the pointer (or the probe) goes about it.
+//
+// It's part of the scene, not drawn over it: the cubes and cones lit as
+// anything is, hidden behind what's in front of them; the lines solid where
+// they're seen, dashed where something's in front of them (the object itself, mostly).
 
 const AXES = [
   { axis: new THREE.Vector3(1, 0, 0), color: '#ff4a4a' },
@@ -207,9 +211,15 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   const controls = useThree((s) => s.controls);
-  const lineMaterials = useMemo(() => AXES.map(({ color }) => new THREE.LineBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true })), []);
-  const handleMaterials = useMemo(() => AXES.map(({ color }) => new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true })), []);
-  const lineGeometry = useMemo(() => new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]), []);
+  // the lines: solid where seen, dashed where hidden (drawn only where something nearer is); the handles lit
+  const lineMaterials = useMemo(() => AXES.map(({ color }) => new THREE.LineBasicMaterial({ color, depthWrite: false, transparent: true })), []);
+  const hiddenMaterials = useMemo(
+    () => AXES.map(({ color }) => new THREE.LineDashedMaterial({ color, dashSize: 0.008, gapSize: 0.006, depthFunc: THREE.GreaterDepth, depthWrite: false, transparent: true, opacity: 0.85 })),
+    [],
+  );
+  const handleMaterials = useMemo(() => AXES.map(({ color }) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.1, emissive: color, emissiveIntensity: 0.12 })), []);
+  // each axis's line, its two ends set each frame (so its dashes are in metres, not stretched)
+  const lineGeometries = useMemo(() => AXES.map(() => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3))), []);
   const handleGeometry = useMemo(() => new THREE.BoxGeometry(1, 1, 1), []);
   // a double cone along y, two cones base to base, a cube edge (scaled) its unit
   const coneGeometry = useMemo(
@@ -222,22 +232,25 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
       RINGS.map(({ about }) => {
         const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array((ARC_STEPS + 1) * 3), 3));
         const arc = new THREE.Line(geometry, lineMaterials[about]);
-        arc.renderOrder = 998;
-        arc.frustumCulled = false;
-        arc.raycast = () => null;
+        const hidden = new THREE.Line(geometry, hiddenMaterials[about]);
+        for (const l of [arc, hidden]) {
+          l.frustumCulled = false;
+          l.raycast = () => null;
+        }
+        arc.add(hidden);
         return arc;
       }),
-    [lineMaterials],
+    [lineMaterials, hiddenMaterials],
   );
   useEffect(
     () => () => {
-      [...lineMaterials, ...handleMaterials].forEach((m) => m.dispose());
-      lineGeometry.dispose();
+      [...lineMaterials, ...hiddenMaterials, ...handleMaterials].forEach((m) => m.dispose());
+      lineGeometries.forEach((g) => g.dispose());
       handleGeometry.dispose();
       coneGeometry.dispose();
       arcs.forEach((a) => a.geometry.dispose());
     },
-    [lineMaterials, handleMaterials, lineGeometry, handleGeometry, coneGeometry, arcs],
+    [lineMaterials, hiddenMaterials, handleMaterials, lineGeometries, handleGeometry, coneGeometry, arcs],
   );
 
   useFrame(() => {
@@ -261,13 +274,19 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
     const matrix = _m3.setFromMatrix4(entry.preview ?? entry.base);
     const lengths = AXES.map(({ axis }) => reachAlong(entry, matrix, axis).ahead + BEYOND_M * k + size / 2); // to each cube's middle
     const dragged = stretcher.drag?.index;
+    // (the dashes as big on screen as the handles)
+    for (const m of hiddenMaterials) {
+      m.dashSize = size * 0.4;
+      m.gapSize = size * 0.3;
+    }
     AXES.forEach(({ axis }, i) => {
-      const line = lines.current[i];
       const handle = handles.current[i];
-      if (!line || !handle) return;
-      // (each line is along x, 0 to 1: turned onto its axis and stretched)
-      line.quaternion.setFromUnitVectors(AXES[0].axis, axis);
-      line.scale.setScalar(lengths[i]);
+      const line = lines.current[i];
+      if (!handle || !line) return;
+      const geometry = lineGeometries[i];
+      geometry.attributes.position.setXYZ(1, axis.x * lengths[i], axis.y * lengths[i], axis.z * lengths[i]);
+      geometry.attributes.position.needsUpdate = true;
+      line.computeLineDistances(); // (into the geometry its dashed copy shares)
       handle.position.copy(axis).multiplyScalar(lengths[i]);
       handle.scale.setScalar(dragged === i ? size * 1.3 : size);
     });
@@ -284,6 +303,7 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
         position.setXYZ(s, _p.x, _p.y, _p.z);
       }
       position.needsUpdate = true;
+      arcs[r].computeLineDistances();
       const cone = handles.current[ROTATE + r];
       if (!cone) return;
       cone.position.copy(a).multiplyScalar(la * Math.SQRT1_2).addScaledVector(b, lb * Math.SQRT1_2);
@@ -336,12 +356,13 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
     <group ref={group} visible={false}>
       {AXES.map((_, i) => (
         <group key={i}>
-          <lineSegments ref={(l) => (lines.current[i] = l)} geometry={lineGeometry} material={lineMaterials[i]} renderOrder={998} raycast={() => null} />
+          <lineSegments ref={(l) => (lines.current[i] = l)} geometry={lineGeometries[i]} material={lineMaterials[i]} frustumCulled={false} raycast={() => null} />
+          <lineSegments geometry={lineGeometries[i]} material={hiddenMaterials[i]} frustumCulled={false} raycast={() => null} />
           <mesh
             ref={(m) => (handles.current[i] = m)}
             geometry={handleGeometry}
             material={handleMaterials[i]}
-            renderOrder={999}
+            castShadow
             userData={{ gizmo: true }}
             raycast={raycastShown}
             {...handlers(i)}
@@ -355,7 +376,7 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
             ref={(m) => (handles.current[ROTATE + r] = m)}
             geometry={coneGeometry}
             material={handleMaterials[about]}
-            renderOrder={999}
+            castShadow
             userData={{ gizmo: true }}
             raycast={raycastShown}
             {...handlers(ROTATE + r)}

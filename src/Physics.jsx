@@ -20,6 +20,7 @@ import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
 import { ParticleSystem } from './particles.js';
 import { impact, pop, scrape, setListener, updateSounds } from './sound.js';
+import { begin, commit, drop } from './history.js';
 
 export { CUBE_SIZE, SPHERE_RADIUS };
 
@@ -46,11 +47,17 @@ export { CUBE_SIZE, SPHERE_RADIUS };
 // goes where the hand puts it, shoving others aside, and let go it carries on
 // at the hand's last velocity and spin, so it can be thrown (see Holds).
 
-export const DISC = { radius: 1, thickness: 0.1 }; // m; its top is the floor, y = 0
-// m: how deep its collider goes (deeper than it looks: something pushed half into it is always pushed out the top, never the bottom)
+// the floor: a square platform 2 m across, 10 cm thick (`half`: from its middle to each side); its top is the floor, y = 0.
+// (Still called the disc in the code: it was one, 1 m in radius, till December 2026.)
+export const DISC = { half: 1, thickness: 0.1 }; // m
+/** Whether world point (x, z) is over the floor. */
+export const overFloor = (x, z) => Math.abs(x) <= DISC.half && Math.abs(z) <= DISC.half;
+// m: how deep its collider goes (deeper than it looks: something pushed half into it is always pushed out the top, never the bottom).
+// Its collider is one solid box, that deep (not a triangle mesh: hollow, a soft body's points pushed through it stayed inside)
 const DISC_DEPTH = 0.6;
+const FLOOR_GRID = 0.1; // m between the lines drawn across its top
 const SPAWN_DROP = 0.1; // m: the first cubes start this far above the disc
-const SPAWN_REACH = DISC.radius - 0.15; // m from the centre: where they may start
+const SPAWN_REACH = DISC.half - 0.15; // m from the centre: where they may start
 const SPAWN_APART = 0.17; // m between their centres at least
 const FALLEN_Y = -10; // m: below this an object has fallen off for good
 const FLOWN_Y = 30; // m: above this one has floated away for good
@@ -82,6 +89,9 @@ export function makeBody(shape, material, position, rotation = [0, Math.random()
   const fluid = m.simulation ? { fluid: true } : {};
   return { id: nextId++, shape, material, position, rotation, start, ...fluid, ...motion };
 }
+
+/** `def` as a new object (a new id, so it's made afresh where `def` says: Undo / Redo putting one back). */
+export const withNewId = (def) => ({ ...def, id: nextId++ });
 
 /** The first ten: a cube of each starting material, at random places on the disc, apart from each other. */
 export function startingBodies() {
@@ -282,6 +292,26 @@ export function lookOf(material, variant = 0) {
 }
 
 /**
+ * `material`'s look (as lookOf's, its variant `variant`) painted `color` (#rrggbb, the Color tool's): its
+ * colour that one, its pattern (if it has one) and the rest kept. Made once each, kept with the looks.
+ */
+export function paintedLook(material, variant, color) {
+  const key = `${material.id}:${variant}:${color}`;
+  if (!LOOKS.has(key)) {
+    const look = lookMaterial(material, { variant });
+    if (look.color) {
+      look.color.set(color);
+      const maps = look.map && materialMaps(material);
+      if (maps) look.color.multiplyScalar(1 / maps.mean); // (as the table's colour: the pattern darkens on average)
+      if (look.sheen) look.sheenColor.copy(look.color);
+      if (look.attenuationColor && look.transmission) look.attenuationColor.set(color);
+    }
+    LOOKS.set(key, look);
+  }
+  return LOOKS.get(key);
+}
+
+/**
  * Who holds which objects: a grip ('left' / 'right') or a dragging pointer.
  * Each frame the held ones are moved where they were last put (kinematically),
  * and their velocity and spin are followed, so letting go throws them.
@@ -316,8 +346,10 @@ export class Holds {
     const t = body.translation();
     const r = body.rotation();
     body.setBodyType(KINEMATIC, true);
+    if (!this.map.has(id)) begin(); // (a drag: an action to undo if it moves it)
     this.map.set(id, {
       by,
+      start: this.map.get(id)?.start ?? new THREE.Vector3(t.x, t.y, t.z),
       position: new THREE.Vector3(t.x, t.y, t.z),
       quaternion: new THREE.Quaternion(r.x, r.y, r.z, r.w),
       last: null,
@@ -340,6 +372,8 @@ export class Holds {
     const h = this.map.get(id);
     if (!h || h.by !== by) return;
     this.map.delete(id);
+    if (h.position.distanceTo(h.start) > MOVED) commit();
+    else drop();
     const body = this.registry.get(id)?.body.current;
     if (!body) return;
     body.setBodyType(DYNAMIC, true);
@@ -380,6 +414,7 @@ export class Holds {
   }
 }
 
+const MOVED = 0.01; // m: a drag that moved an object less than this (a press to select it) isn't an action to undo
 const _v = new THREE.Vector3();
 const _low = new THREE.Vector3();
 const _lowMatrix = new THREE.Matrix4();
@@ -390,7 +425,7 @@ const _lowMatrix = new THREE.Matrix4();
  * the floor, if it's over the disc. Returns `position`.
  */
 export function aboveFloor(position, quaternion, geometry, matrix) {
-  if (Math.hypot(position.x, position.z) > DISC.radius) return position;
+  if (!overFloor(position.x, position.z)) return position;
   _lowMatrix.makeRotationFromQuaternion(quaternion).multiply(matrix);
   const points = geometry.attributes.position;
   let low = Infinity;
@@ -401,25 +436,39 @@ export function aboveFloor(position, quaternion, geometry, matrix) {
 const _dq = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
 
+/** The lines across the floor's top, every FLOOR_GRID, edge to edge (just above it, so they don't flicker into it). */
+const FLOOR_LINES = (() => {
+  const points = [];
+  const n = Math.round(DISC.half / FLOOR_GRID);
+  const y = DISC.thickness / 2 + 0.0008;
+  for (let i = -n; i <= n; i++) {
+    const a = i * FLOOR_GRID;
+    points.push(-DISC.half, y, a, DISC.half, y, a, a, y, -DISC.half, a, y, DISC.half);
+  }
+  return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+})();
+const FLOOR_LINE_MATERIAL = new THREE.LineBasicMaterial({ color: '#000000', transparent: true, opacity: 0.22, depthWrite: false });
+
 /**
- * The floor: a fixed disc of concrete, its top at y = 0. Clicks on it reach
+ * The floor: a fixed square platform of concrete, its top at y = 0, lined every 10 cm. Clicks on it reach
  * `onClick` (and pointers reach `handlers`); `colliderRef` and `meshRef` get its collider and mesh. Its friction is high, so each
  * object's own decides how it slides on it.
  */
 export function Disc({ onClick, colliderRef, meshRef, handlers }) {
   return (
     <RigidBody type="fixed" colliders={false} position={[0, -DISC.thickness / 2, 0]}>
-      <CylinderCollider
+      <CuboidCollider
         ref={colliderRef}
-        args={[DISC_DEPTH / 2, DISC.radius]}
-        position={[0, (DISC.thickness - DISC_DEPTH) / 2, 0]}
+        args={[DISC.half, DISC_DEPTH / 2, DISC.half]}
+        position={[0, DISC.thickness / 2 - DISC_DEPTH / 2, 0]}
         friction={1}
         restitution={0.3}
         collisionGroups={GROUPS.disc}
       />
       <mesh ref={meshRef} receiveShadow onClick={onClick} material={lookOf(DISC_MATERIAL)} {...handlers}>
-        <cylinderGeometry args={[DISC.radius, DISC.radius, DISC.thickness, 96]} />
+        <boxGeometry args={[DISC.half * 2, DISC.thickness, DISC.half * 2]} />
       </mesh>
+      <lineSegments geometry={FLOOR_LINES} material={FLOOR_LINE_MATERIAL} raycast={() => null} />
     </RigidBody>
   );
 }
@@ -499,7 +548,7 @@ function SandboxBody({ def, registry, handlers }) {
         matrixAutoUpdate={false}
         matrix={base}
         geometry={shape.geometry}
-        material={lookOf(material, def.id % VARIANTS)}
+        material={def.color ? paintedLook(material, def.id % VARIANTS, def.color) : lookOf(material, def.id % VARIANTS)}
         castShadow={material.look.opacity > 0.3}
         receiveShadow
         userData={{ bodyId: def.id }}
@@ -674,11 +723,11 @@ export function Bubbles({ registry, setBodies }) {
       for (const b of pour.bodies) {
         const c = b.collider(0);
         if (!c?.isEnabled()) continue;
-        world.contactPairsWith(c, (other) => {
+        pairsWith(world, c, (other) => {
           const it = whose.get(other.handle);
           if (it?.id === id) return; // (its own film)
           near.add(other.handle);
-          world.contactPair(c, other, (manifold) => {
+          pairOf(world, c, other, (manifold) => {
             if (!manifold.numSolverContacts()) return;
             // another bubble: they stick together where they meet (each pair of points once)
             if (it?.material.pops && it.body && id < it.id) {
@@ -820,8 +869,17 @@ export function GlowLights({ registry }) {
 const IMPACT_DV = 0.12;
 const IMPACT_DV_TOUCHING = 0.5; // ...or this much, for a pair touching already (jostling, settling: not a blow)
 const TOUCHING_S = 0.1; // s: a pair seen touching this recently is touching still
-const IMPACT_GAP = 0.05; // s: the soonest a pair strikes again
-const DISC_SIZE = Math.cbrt(Math.PI * DISC.radius ** 2 * DISC.thickness);
+const IMPACT_GAP = 0.12; // s: the soonest a pair strikes again (rattling: one knock, not a buzz)
+// ...and only as hard as they met: their speed toward each other where they touch, the step before,
+// at least this (m/s; more for a pair touching already). A nudge or a rock in place is silent
+const IMPACT_SPEED = 0.15;
+const IMPACT_SPEED_TOUCHING = 0.4;
+// settling: an object slower than this, touching something, has its last bit of motion damped away
+// (× e each 1 / SETTLE_RATE s), so it comes to rest (and sleeps) instead of rocking and rattling for ever
+const SETTLE_SPEED = 0.08; // m/s
+const SETTLE_SPIN = 0.8; // rad/s
+const SETTLE_RATE = 6; // per second
+const DISC_SIZE = Math.cbrt((DISC.half * 2) ** 2 * DISC.thickness);
 const _a = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _rel = new THREE.Vector3();
@@ -883,6 +941,26 @@ const REBOND_S = 0.6; // s before a pair pulled apart can stick again
 const MAX_GRAIN_BONDS = 80; // grains (sand, droplets, cloth and soft bodies' points) one sticky object holds at most
 
 /** How far a bond with stickiness `sticky` (0 to 1) holds: { m, rad }. */
+/**
+ * `fn`, made safe to call from inside Rapier (contactPairsWith's and contactPair's callbacks): an error
+ * thrown through Rapier leaves the world borrowed, and every later call on it fails ("recursive use of
+ * an object detected"), freezing the sandbox. Caught here instead, and reported (once each kind).
+ */
+const reported = new Set();
+const safely =
+  (fn) =>
+  (...args) => {
+    try {
+      return fn(...args);
+    } catch (error) {
+      if (reported.has(error?.message)) return;
+      reported.add(error?.message);
+      console.error('Error in a contact callback (caught, so the physics carries on):', error);
+    }
+  };
+const pairsWith = (world, collider, fn) => world.contactPairsWith(collider, safely(fn));
+const pairOf = (world, a, b, fn) => world.contactPair(a, b, safely(fn));
+
 const bondReach = (sticky) => ({ m: BOND_BREAK_M + BOND_STICKY_M * sticky, rad: BOND_BREAK_RAD + BOND_STICKY_RAD * sticky });
 const _p1 = new THREE.Vector3();
 const _p2 = new THREE.Vector3();
@@ -929,11 +1007,13 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
    * along `blow`: a strike, if it's jumped enough since the step before (more
    * if they were touching already: a jostle, not a blow).
    */
-  const strikes = (pair, a, b, dv, mass, touching, blow, now) => {
+  const strikes = (pair, a, b, dv, mass, touching, blow, now, approach) => {
     if (dv - pair.dv <= (touching ? IMPACT_DV_TOUCHING : IMPACT_DV) || now - pair.struck <= IMPACT_GAP) return;
-    pair.struck = now;
     const bounce = (a.material.restitution + b.material.restitution) / 2;
-    const speed = dv / (1 + bounce);
+    // how hard: how fast they met (`approach`), or, not known (a soft body's), what the push says
+    const speed = approach ?? dv / (1 + bounce);
+    if (speed < (touching ? IMPACT_SPEED_TOUCHING : IMPACT_SPEED)) return;
+    pair.struck = now;
     impact(a.material, a.size, speed, mass, _a);
     impact(b.material, b.size, speed, mass, _a);
     for (const side of [a, b]) {
@@ -950,6 +1030,34 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
       // held: the hand feels it, harder the harder it struck
       if (side.body) for (const hand of holds.handsOf(side.key)) pulseHand(hand, Math.min(1, 0.2 + speed * 0.3), Math.min(80, 25 + speed * 20));
     }
+  };
+  // before each step: each moving object's velocities (to tell how fast a pair met: see preVelocity),
+  // and those slow and touching something settled (see SETTLE_SPEED)
+  const before = useMemo(() => new Map(), []); // body handle -> { v, w, c }
+  useBeforePhysicsStep((w) => {
+    before.clear();
+    const now = performance.now() / 1000;
+    const k = Math.exp(-SETTLE_RATE * w.timestep);
+    for (const e of registry.values()) {
+      const b = e.body.current;
+      if (!b || b.isFixed() || b.isSleeping()) continue;
+      let v = b.linvel();
+      let a = b.angvel();
+      if (b.isDynamic() && now - (e.touchedAt ?? -Infinity) < TOUCHING_S && Math.hypot(v.x, v.y, v.z) < SETTLE_SPEED && Math.hypot(a.x, a.y, a.z) < SETTLE_SPIN) {
+        v = { x: v.x * k, y: v.y * k, z: v.z * k };
+        a = { x: a.x * k, y: a.y * k, z: a.z * k };
+        b.setLinvel(v, false);
+        b.setAngvel(a, false);
+      }
+      before.set(b.handle, { v: { x: v.x, y: v.y, z: v.z }, w: { x: a.x, y: a.y, z: a.z }, c: { ...b.translation() } });
+    }
+  });
+  /** Body `b`'s velocity at world point `p` before this step (into `out`): nothing for one still (the disc, a sleeper). */
+  const preVelocity = (b, p, out) => {
+    const s = b && before.get(b.handle);
+    if (!s) return out.set(0, 0, 0);
+    _r.set(p.x - s.c.x, p.y - s.c.y, p.z - s.c.z);
+    return out.set(s.v.x, s.v.y, s.v.z).add(_w.set(s.w.x, s.w.y, s.w.z).cross(_r));
   };
   const slideBuzz = useRef({}); // hand -> when it may buzz for sliding again
   const gl = useThree((s) => s.gl);
@@ -983,11 +1091,20 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
         byHandle.set(c.handle, { ...info, collider: c });
       }
     }
-    if (disc.current) byHandle.set(disc.current.handle, { key: 0, collider: disc.current, body: null, material: DISC_MATERIAL, size: DISC_SIZE });
+    // (the disc: every one of its wedges)
+    const discBody = disc.current?.parent();
+    if (discBody)
+      for (let i = 0; i < discBody.numColliders(); i++) {
+        const c = discBody.collider(i);
+        byHandle.set(c.handle, { key: 0, collider: c, body: null, material: DISC_MATERIAL, size: DISC_SIZE });
+      }
     const done = new Set(); // (a pair touching at several colliders counts once a step)
+    // bonds to make, made once the contacts have been read: making a joint inside contactPairsWith's
+    // callbacks changes the world while Rapier is reading it ("recursive use of an object")
+    const toBond = [];
     for (const a of byHandle.values()) {
       if (!a.body) continue;
-      world.contactPairsWith(a.collider, (otherCollider) => {
+      pairsWith(world, a.collider, (otherCollider) => {
         const b = byHandle.get(otherCollider.handle);
         if (!b) {
           // a grain (sand, a droplet, a point of cloth or a soft body): something sticky picks it up
@@ -995,18 +1112,19 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
           const key = `${a.key}:g${otherCollider.handle}`;
           if (!a.material.sticky || !grain?.isDynamic() || bonds.has(key) || (grainBonds.get(a.key) ?? 0) >= MAX_GRAIN_BONDS) return;
           if (now - (pairs.get(key)?.unbonded ?? -Infinity) <= REBOND_S) return;
-          world.contactPair(a.collider, otherCollider, (manifold) => {
+          pairOf(world, a.collider, otherCollider, (manifold) => {
             if (!manifold.numSolverContacts() || bonds.has(key)) return;
             const p = manifold.solverContactPoint(0);
             pairs.set(key, { dv: 0, struck: 0, seen: now });
-            bond(key, a.body, grain, _a.set(p.x, p.y, p.z), a.material.sticky, [a.key], a.key);
+            bonds.set(key, null); // (taken: not bonded twice this step; made below)
+            toBond.push([key, a.body, grain, new THREE.Vector3(p.x, p.y, p.z), a.material.sticky, [a.key], a.key]);
             grainBonds.set(a.key, (grainBonds.get(a.key) ?? 0) + 1);
           });
           return;
         }
         if (b.key === a.key || (b.body && b.key < a.key)) return; // (each pair once)
         const key = `${a.key}:${b.key}`;
-        world.contactPair(a.collider, b.collider, (manifold) => {
+        pairOf(world, a.collider, b.collider, (manifold) => {
           let impulse = 0;
           for (let i = 0; i < manifold.numContacts(); i++) impulse += manifold.contactImpulse(i);
           if (done.has(key) && impulse <= 0) return;
@@ -1038,12 +1156,22 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
           const mass = 1 / (1 / ma + 1 / mb);
           const dv = impulse / mass;
           // (glued together, they don't strike each other)
-          if (!(touching && bonds.has(key))) strikes(pair, a, b, dv, mass, touching, manifold.normal(), now);
+          // touching: both settle when slow (see SETTLE_SPEED)
+          a.entry.touchedAt = now;
+          if (b.entry) b.entry.touchedAt = now;
+          // how fast they met, along the contact's normal, the step before
+          const blow = manifold.normal();
+          _rel.subVectors(preVelocity(a.body, _a, _va), preVelocity(b.body, _a, _vb));
+          const approach = Math.abs(_rel.dot(_n.set(blow.x, blow.y, blow.z)));
+          if (!(touching && bonds.has(key))) strikes(pair, a, b, dv, mass, touching, blow, now, approach);
           pair.dv = dv;
           // something sticky touching: they bond where they touch
           if ((a.material.sticky || b.material.sticky) && !bonds.has(key) && now - (pair.unbonded ?? -Infinity) > REBOND_S) {
             const b2 = b.body ?? disc.current.parent();
-            if (b2) bond(key, a.body, b2, _a, Math.max(a.material.sticky, b.material.sticky), [a.key, b.key].filter(Boolean));
+            if (b2) {
+              bonds.set(key, null); // (taken: made below)
+              toBond.push([key, a.body, b2, _a.clone(), Math.max(a.material.sticky, b.material.sticky), [a.key, b.key].filter(Boolean)]);
+            }
           }
           // sliding: how fast the surfaces pass each other where they touch
           const n = manifold.normal();
@@ -1065,6 +1193,10 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
         });
       });
     }
+    for (const args of toBond) {
+      bonds.delete(args[0]);
+      bond(...args);
+    }
     // soft bodies and cloth: what their points touch (but each other), as one object, all its points' pushes together
     const points = new Map(); // a point's collider handle -> its object's side
     for (const [id, pour] of pours) {
@@ -1077,10 +1209,10 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
     for (const [handle, a] of points) {
       const collider = world.getCollider(handle);
       if (collider.parent().isSleeping()) continue;
-      world.contactPairsWith(collider, (other) => {
+      pairsWith(world, collider, (other) => {
         const b = byHandle.get(other.handle) ?? points.get(other.handle);
         if (!b || b === a || (b.mass && b.key < a.key)) return; // (two soft bodies: once)
-        world.contactPair(collider, other, (manifold) => {
+        pairOf(world, collider, other, (manifold) => {
           let impulse = 0;
           for (let i = 0; i < manifold.numContacts(); i++) impulse += manifold.contactImpulse(i);
           if (impulse <= 0 || !manifold.numSolverContacts()) return;
