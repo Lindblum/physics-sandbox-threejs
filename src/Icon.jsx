@@ -1,4 +1,5 @@
 import sun from 'lineicons/assets/svgs/regular/sun-1.svg?raw';
+import gauge from 'lineicons/assets/svgs/regular/gauge-1.svg?raw';
 import ban from 'lineicons/assets/svgs/regular/ban-2.svg?raw';
 import globe from 'lineicons/assets/svgs/regular/globe-1.svg?raw';
 import picture from 'lineicons/assets/svgs/regular/gallery.svg?raw';
@@ -27,6 +28,8 @@ import palette from 'lineicons/assets/svgs/regular/colour-palette-3.svg?raw';
 import plusCircle from 'lineicons/assets/svgs/regular/plus-circle.svg?raw';
 import download from 'lineicons/assets/svgs/regular/download-1.svg?raw';
 import boxClosed from 'lineicons/assets/svgs/regular/box-closed.svg?raw';
+import arrowsAll from 'lineicons/assets/svgs/regular/arrow-all-direction.svg?raw';
+import expandSquare from 'lineicons/assets/svgs/regular/expand-square-4.svg?raw';
 import xmark from 'lineicons/assets/svgs/regular/xmark.svg?raw';
 import layers from 'lineicons/assets/svgs/regular/layers-1.svg?raw';
 import cloud from 'lineicons/assets/svgs/regular/cloud-2.svg?raw';
@@ -202,6 +205,9 @@ const controllerGuideOff = recolour(gamepad).replace(
 </svg>`,
 );
 
+// Gyro Turning: a gamepad's outline with a turning arrow over it (archery-threejs's); struck through when off
+const gyro = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><path d="M7.2 11.2h9.6l3.84 1.44 1.92 5.2-2.4 2.4-4.32-2.6H8.16l-4.32 2.6-2.4-2.4 1.92-5.2ZM6 6.5a8.5 5 0 0 1 12 0M18 6.5l.4-2.6M18 6.5l-2.6-.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
 const gravity = recolour(arrowDown);
 const gravityOff = gravity.replace(
   '</svg>',
@@ -355,18 +361,39 @@ const ICONS = {
   vsyncOff,
   controllerGuideOn,
   controllerGuideOff,
+  gyroOn: gyro,
+  load: recolour(gauge), // Physics → Load (LI gauge-1)
+  grab: recolour(arrowsAll), // Transform → Grab (LI arrow-all-direction)
+  scale: recolour(expandSquare), // Transform → Scale (LI expand-square-4)
+  // Transform Axes: Local, a turned frame (its axes tilted with a tilted square); Global, a globe
+  axesLocal: drawn('M12 3.75 20.25 9.6 16.6 19.25H7.4L3.75 9.6ZM12 13.5l4-6M12 13.5l-6.25-1.6M12 13.5l.9 5.75'),
+  axesGlobal: drawn('M12 4.75a7.25 7.25 0 1 0 0 14.5a7.25 7.25 0 1 0 0-14.5ZM4.75 12h14.5M12 4.75c-2.4 2-3.4 4.5-3.4 7.25s1 5.25 3.4 7.25c2.4-2 3.4-4.5 3.4-7.25S14.4 6.75 12 4.75Z'),
+  gyroOff: gyro.replace('</svg>', '<path d="M3.5 3.5 20.5 20.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'),
 };
 
 // each shape's own, drawn from its edges (see shapes.js): "shape:<id>"
 for (const s of Object.values(SHAPES)) if (s.icon) ICONS[`shape:${s.id}`] = s.icon;
 
+/** Icon `name`'s SVG; "shape:<id>" also an imported model's, drawn after the icons were gathered (its outline: silhouette.js). */
+const iconOf = (name) => ICONS[name] ?? (name?.startsWith('shape:') ? SHAPES[name.slice(6)]?.icon : undefined);
+
+/** The icon of model (shape) `id`, as the Model dropdown shows it (an imported one: its outline, if it has one), or null. */
+export function modelIcon(id) {
+  const s = id != null ? SHAPES[id] : null;
+  if (!s) return null;
+  if (s.id === 'cube') return 'shape';
+  if (s.id === 'sphere') return 'sphere';
+  if (s.imported && !s.icon) return 'imported';
+  return `shape:${s.id}`;
+}
+
 /** An icon as a standalone SVG in a fixed colour, for drawing onto a canvas. */
 export function iconSvg(name, color = '#ffffff') {
-  return (ICONS[name] ?? '')
+  return (iconOf(name) ?? '')
     .replace(/currentColor/g, color)
     .replace(/width="1\.25em" height="1\.25em"/, 'width="96" height="96"');
 }
 
 export default function Icon({ name }) {
-  return <span className="icon" dangerouslySetInnerHTML={{ __html: ICONS[name] }} />;
+  return <span className="icon" dangerouslySetInnerHTML={{ __html: iconOf(name) }} />;
 }

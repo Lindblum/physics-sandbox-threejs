@@ -16,7 +16,7 @@ const SIZE = 0.012; // its radius, per metre away (about 20 px across, in the wi
 /**
  * `show`: a tool that picks objects is in hand, windowed; `surfaces()`: what it lands on (the disc first).
  * `aimed` (a ref): set each frame to the mesh it's on (null: the disc, or nothing). `tint`: a colour
- * (#rrggbb) to glow in instead of its blue (the Color tool's), or none.
+ * (#rrggbb) to glow in instead of its blue (the Color tool's colour, Delete's red), or none.
  */
 export function Reticle({ show, surfaces, aimed, tint = null }) {
   const { camera, pointer, gl } = useThree();

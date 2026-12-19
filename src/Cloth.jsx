@@ -372,6 +372,11 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, onT
       for (const b of pour.bodies) if (world.bodies.contains(b.handle)) world.removeRigidBody(b);
     };
   }, [world, rapier]); // eslint-disable-line react-hooks/exhaustive-deps
+  // its own gravity turned off or on (Transform → Gravity: `def.gravity` false: none, it floats)
+  useEffect(() => {
+    const scale = def.gravity === false ? 0 : 1 - AIR_DENSITY / material.density;
+    for (const b of pours.get(def.id)?.bodies ?? []) b.setGravityScale(scale, true);
+  }, [def.gravity]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const at = useMemo(() => mesh.points.map(() => new THREE.Vector3()), [mesh]);
   const fit = useRef(new THREE.Matrix3()); // its rest shape's turn, last step

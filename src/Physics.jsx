@@ -14,10 +14,11 @@ import {
 } from '@react-three/rapier';
 import * as THREE from 'three';
 import { AIR_DENSITY, DISC_MATERIAL, STARTING_MATERIALS, isShell, materialById } from './materials.js';
-import { CUBE_SIZE, CYLINDER, SPHERE_RADIUS, shapeOf, transformedShape, uniformScale } from './shapes.js';
+import { CUBE_SIZE, CYLINDER, SHAPES, SPHERE_RADIUS, shapeOf, transformedShape, uniformScale } from './shapes.js';
 import { pulseHand } from './grip.js';
 import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
+import { iconSvg, modelIcon } from './Icon.jsx';
 import { ParticleSystem } from './particles.js';
 import { impact, pop, scrape, setListener, updateSounds } from './sound.js';
 import { begin, commit, drop } from './history.js';
@@ -27,7 +28,7 @@ export { CUBE_SIZE, SPHERE_RADIUS };
 // The sandbox: a solid disc for a floor, fixed in place (gravity doesn't move
 // it and it can't be picked up), its top the real floor, and the objects on it,
 // each a solid shape (see shapes.js) of one material (see materials.js), with
-// its mass, friction and bounce, all real size. To start with, ten cubes, one
+// its mass, friction and bounce, all real size. To start with, ten objects (built-in shapes at random), one
 // of each of ten materials, dropped from 10 cm above the disc at random places
 // on it. An object that falls off the disc (or floats away) goes: one of the
 // first ten comes back above the disc, one made since is gone.
@@ -93,19 +94,21 @@ export function makeBody(shape, material, position, rotation = [0, Math.random()
 /** `def` as a new object (a new id, so it's made afresh where `def` says: Undo / Redo putting one back). */
 export const withNewId = (def) => ({ ...def, id: nextId++ });
 
-/** The first ten: a cube of each starting material, at random places on the disc, apart from each other. */
+/** The first ten: one of each starting material, each a built-in shape at random, at random places on the disc, apart from each other. */
 export function startingBodies() {
   const placed = [];
+  const shapes = Object.values(SHAPES).filter((s) => !s.imported); // (each a built-in shape at random, never an imported model)
   return STARTING_MATERIALS.map((material) => {
+    const shape = shapes[Math.floor(Math.random() * shapes.length)];
     let p;
     for (let tries = 0; tries < 200; tries++) {
       const r = SPAWN_REACH * Math.sqrt(Math.random());
       const a = Math.random() * Math.PI * 2;
-      p = [r * Math.cos(a), CUBE_SIZE / 2 + SPAWN_DROP, r * Math.sin(a)];
+      p = [r * Math.cos(a), shape.radius + SPAWN_DROP, r * Math.sin(a)];
       if (placed.every((q) => Math.hypot(q[0] - p[0], q[2] - p[2]) >= SPAWN_APART)) break;
     }
     placed.push(p);
-    return makeBody('cube', material.id, p, undefined, true);
+    return makeBody(shape.id, material.id, p, undefined, true);
   });
 }
 
@@ -537,8 +540,9 @@ function SandboxBody({ def, registry, handlers }) {
       // (a scene opened carries on moving; rapier wants these left out, not undefined)
       {...(def.linvel && { linearVelocity: def.linvel })}
       {...(def.angvel && { angularVelocity: def.angvel })}
-      // buoyancy: the air it pushes aside holds it up (a gas lighter than air rises), unless it says otherwise
-      gravityScale={material.gravityScale ?? 1 - AIR_DENSITY / material.density}
+      // buoyancy: the air it pushes aside holds it up (a gas lighter than air rises), unless it says otherwise;
+      // its gravity turned off (Transform → Gravity: `def.gravity` false): none, it floats
+      gravityScale={def.gravity === false ? 0 : (material.gravityScale ?? 1 - AIR_DENSITY / material.density)}
       linearDamping={material.damping}
       angularDamping={material.damping}
     >
@@ -1131,11 +1135,13 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
           const pair = pairs.get(key) ?? { dv: 0, struck: 0 };
           pairs.set(key, pair);
           const touching = now - (pair.seen ?? -Infinity) < TOUCHING_S;
-          pair.seen = now;
           if (impulse <= 0) {
+            // (near, not pushing: Rapier reports a pair a step or so before they meet. Not touching yet,
+            // or the blow when they do would be taken for a jostle, and too soft a one to sound)
             pair.dv = 0;
             return;
           }
+          pair.seen = now;
           if (done.has(key)) return;
           done.add(key);
           // where they touch: the middle of the contact points
@@ -1253,39 +1259,94 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
 }
 
 // the labels over held and pointed-at objects: their material's name and their mass
-const LABEL_FONT = '600 56px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const LABEL_H_M = 0.045; // m: the label's height in the world, at scene scale 1
-const LABEL_GAP_M = 0.04; // m above the object's top
+const LABEL_GAP_M = 0.015; // m between the object's top and the tail's tip
 const labelTextures = new Map();
-function labelTexture(text) {
-  if (labelTextures.has(text)) return labelTextures.get(text);
+const labelIcons = new Map(); // icon name -> Image (an SVG, drawn once it's loaded)
+
+/** Icon `name` as an image for a canvas (null till it's loaded: the label's drawn again then, see the cache keys). */
+function labelIcon(name) {
+  if (!name) return null;
+  if (!labelIcons.has(name)) {
+    const img = new Image();
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg(name, '#e8ecf2'))}`;
+    labelIcons.set(name, img);
+  }
+  const img = labelIcons.get(name);
+  return img.complete && img.naturalWidth ? img : null;
+}
+
+/**
+ * A label's canvas: its model's icon at the left, then `text`, in a rounded box `body` px tall
+ * with a speech bubble's tail under its middle, `tail` px long, pointing down at the object.
+ * `font`: px; `u`: the menus' px (their pad, icon, radius) as canvas px. Returns { texture, aspect, total (canvas px tall) }.
+ */
+function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
+  const img = labelIcon(icon);
+  const key = `${text}|${icon}|${Boolean(img)}|${body}|${font}|${u}`;
+  if (labelTextures.has(key)) return labelTextures.get(key);
   if (labelTextures.size > 200) {
     for (const t of labelTextures.values()) t.texture.dispose();
     labelTextures.clear();
   }
+  const fontCss = `${weight} ${font}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
   const ctx = document.createElement('canvas').getContext('2d');
-  ctx.font = LABEL_FONT;
-  const w = Math.ceil(ctx.measureText(text).width) + 64;
-  const h = 96;
+  ctx.font = fontCss;
+  const pad = 8 * u; // (--ui-pad-x)
+  const iconPx = icon ? 20 * u : 0; // (--ui-icon)
+  const w = Math.ceil(ctx.measureText(text).width + 2 * pad + (icon ? iconPx + pad : 0) + 2 * line);
+  const h = Math.round(body + tail);
   ctx.canvas.width = w;
   ctx.canvas.height = h;
+  // the box and its tail, one outline
+  const b = line / 2;
+  const x0 = b;
+  const y0 = b;
+  const x1 = w - b;
+  const y1 = body - b;
+  const r = Math.min(8 * u, (y1 - y0) / 2); // (--ui-radius)
+  const tw = tail * 0.9; // the tail's half width where it leaves the box
+  const mid = w / 2;
   ctx.beginPath();
-  ctx.roundRect(3, 3, w - 6, h - 6, 28);
-  ctx.fillStyle = 'rgba(10, 14, 28, 0.85)';
+  ctx.moveTo(x0 + r, y0);
+  ctx.lineTo(x1 - r, y0);
+  ctx.arcTo(x1, y0, x1, y0 + r, r);
+  ctx.lineTo(x1, y1 - r);
+  ctx.arcTo(x1, y1, x1 - r, y1, r);
+  ctx.lineTo(mid + tw, y1);
+  ctx.lineTo(mid, h - b);
+  ctx.lineTo(mid - tw, y1);
+  ctx.lineTo(x0 + r, y1);
+  ctx.arcTo(x0, y1, x0, y1 - r, r);
+  ctx.lineTo(x0, y0 + r);
+  ctx.arcTo(x0, y0, x0 + r, y0, r);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(10, 14, 28, 0.85)'; // (--ui-panel-bg, a little firmer over the scene)
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = border;
+  ctx.lineWidth = line;
+  ctx.lineJoin = 'round';
   ctx.stroke();
-  ctx.font = LABEL_FONT;
-  ctx.fillStyle = '#e8ecf2';
-  ctx.textAlign = 'center';
+  let x = line + pad;
+  if (img) ctx.drawImage(img, x, (body - iconPx) / 2, iconPx, iconPx);
+  if (icon) x += iconPx + pad;
+  ctx.font = fontCss;
+  ctx.fillStyle = '#e8ecf2'; // (--text)
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + 3);
+  ctx.fillText(text, x, body / 2 + font * 0.05);
   const texture = new THREE.CanvasTexture(ctx.canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const entry = { texture, aspect: w / h };
-  labelTextures.set(text, entry);
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  const entry = { texture, aspect: w / h, total: h, body };
+  labelTextures.set(key, entry);
   return entry;
+}
+
+/** A label for XR, drawn big (its height in the world: LABEL_H_M for the box, more for the tail). */
+function labelTexture(text, icon) {
+  return drawLabel({ text, icon, body: 96, tail: 22, font: 56, weight: 600, u: 3.2, border: 'rgba(255, 255, 255, 0.35)', line: 3 });
 }
 
 /** A mass as people say it: grams, kilograms or tonnes, to three figures. */
@@ -1313,7 +1374,19 @@ const _at = new THREE.Vector3();
  * grains.js): over where it's held, or its middle, its whole mass. `viewScale()`: how much bigger
  * than life the viewer is (the scene scale's inverse), so labels look the same size.
  */
-export function MaterialLabels({ registry, holds, pointed, viewScale, selected = null }) {
+/**
+ * A label drawn as the menus' fields are (14 px text × Text Size `ts`, a field's height, at the screen's
+ * pixel ratio: crisp at its size on screen), for the windowed view: { texture, aspect, height (CSS px) }.
+ */
+function menuLabelTexture(text, ts, icon) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const e = drawLabel({ text, icon, body: Math.round(30 * ts * dpr), tail: Math.round(7 * ts * dpr), font: 14 * ts * dpr, weight: 400, u: ts * dpr, border: 'rgba(255, 255, 255, 0.14)', line: dpr });
+  return { ...e, height: e.total / dpr }; // (CSS px, the tail's included)
+}
+
+const LABEL_GAP_PX = 3; // windowed: px between the object's top and its label's tail
+
+export function MaterialLabels({ registry, holds, pointed, viewScale, selected = null, textSize = 1 }) {
   const sprites = useRef([]);
   const materials = useMemo(
     () => Array.from({ length: LABELS }, () => new THREE.SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, toneMapped: false })),
@@ -1322,9 +1395,11 @@ export function MaterialLabels({ registry, holds, pointed, viewScale, selected =
   useEffect(() => () => materials.forEach((m) => m.dispose()), [materials]);
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
+  const size = useThree((s) => s.size);
   useFrame(() => {
     // (the viewer: the headset's camera in XR, which the scene's camera doesn't follow)
-    const viewer = gl.xr.isPresenting ? gl.xr.getCamera() : camera;
+    const xr = gl.xr.isPresenting;
+    const viewer = xr ? gl.xr.getCamera() : camera;
     const ids = [...new Set([...holds.map.keys(), ...[...grainHolds.values()].map((h) => h.id), ...pointed.values(), ...(selected != null ? [selected] : [])])];
     // each: { text, at (where it is), reach (how far its top is above that) }
     const shown = ids.flatMap((id) => {
@@ -1337,12 +1412,12 @@ export function MaterialLabels({ registry, holds, pointed, viewScale, selected =
         entry.mesh.current.getWorldPosition(_at);
         // (the selected one: its volume too)
         const text = [entry.material.name, mass ? massText(mass) : null, id === selected ? volumeText(volume) : null].filter(Boolean).join(' · ');
-        return [{ text, at: _at.clone(), reach: entry.measure.radius * Math.cbrt(grown) }];
+        return [{ text, icon: modelIcon(entry.def.shape), at: _at.clone(), reach: entry.measure.radius * Math.cbrt(grown) }];
       }
       const pour = pours.get(id);
       if (!pour?.bodies.length) return [];
       const hold = [...grainHolds.values()].find((h) => h.id === id);
-      return [{ text: `${pour.material.name} · ${massText(pourMass(id))}`, at: hold ? hold.point.clone() : pourCentre(id, new THREE.Vector3()), reach: pour.radius * 4 }];
+      return [{ text: `${pour.material.name} · ${massText(pourMass(id))}`, icon: modelIcon(pour.def?.shape), at: hold ? hold.point.clone() : pourCentre(id, new THREE.Vector3()), reach: pour.radius * 4 }];
     });
     const k = viewScale();
     sprites.current.forEach((sprite, i) => {
@@ -1350,17 +1425,26 @@ export function MaterialLabels({ registry, holds, pointed, viewScale, selected =
       const label = shown[i];
       sprite.visible = Boolean(label);
       if (!label) return;
-      const { texture, aspect } = labelTexture(label.text);
-      if (sprite.material.map !== texture) {
+      // windowed: the menus' size on screen, a few px above the object's top, however far or big it is;
+      // in XR: the world's, the same size on screen however far but never smaller than life size up close
+      const { texture, aspect, height, total, body } = xr ? labelTexture(label.text, label.icon) : menuLabelTexture(label.text, textSize, label.icon);
+      if (sprite.material.map !== texture || sprite.material.sizeAttenuation !== xr) {
         sprite.material.map = texture;
+        sprite.material.sizeAttenuation = xr;
         sprite.material.needsUpdate = true;
       }
-      // above the object whichever way it's turned (its bounding sphere's top)
-      const h = LABEL_H_M * k;
-      sprite.position.set(label.at.x, label.at.y + label.reach + LABEL_GAP_M * k + h / 2, label.at.z);
-      // the same size on screen however far, but never smaller than life size up close
-      const far = Math.max(1, viewer.getWorldPosition(_v).distanceTo(sprite.position) / (1.2 * k));
-      sprite.scale.set(h * aspect * far, h * far, 1);
+      // its foot at the object's top whichever way it's turned (its bounding sphere's), lifted by the gap
+      sprite.position.set(label.at.x, label.at.y + label.reach, label.at.z);
+      if (xr) {
+        const h = ((LABEL_H_M * total) / body) * k * Math.max(1, viewer.getWorldPosition(_v).distanceTo(sprite.position) / (1.2 * k)); // (the box LABEL_H_M tall, the tail below it)
+        sprite.center.set(0.5, -LABEL_GAP_M / ((LABEL_H_M * total) / body));
+        sprite.scale.set(h * aspect, h, 1);
+      } else {
+        // (unattenuated, a sprite's scale s is s × P[1][1] × half the view's height in px tall)
+        const h = (2 * height) / (camera.projectionMatrix.elements[5] * size.height);
+        sprite.center.set(0.5, -LABEL_GAP_PX / height);
+        sprite.scale.set(h * aspect, h, 1);
+      }
     });
   });
   return materials.map((material, i) => (

@@ -12,6 +12,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { importedShape } from './shapes.js';
+import { SILHOUETTE_VERSION, silhouetteIcon } from './silhouette.js';
 
 /** The file types Import takes (the file picker's `accept`). */
 export const IMPORT_ACCEPT = '.glb,.gltf,.obj,.stl,.ply,.fbx';
@@ -83,12 +84,26 @@ async function parse(bytes, ext) {
   return out;
 }
 
-/** Record `{ id, name, ext, bytes }` made a shape (registered in SHAPES). Returns { id, label }. */
+/**
+ * Record `{ id, name, ext, bytes, icon? }` made a shape (registered in SHAPES). Returns { id, label, icon }.
+ * Its icon (its outline, silhouette.js) is made the first time and kept in the record (`fresh`: a new one).
+ */
 async function build(record) {
   const geometry = await parse(record.bytes, record.ext);
   const label = labelOf(record.name);
-  importedShape(record.id, label, geometry);
-  return { id: record.id, label };
+  const shape = importedShape(record.id, label, geometry);
+  const kept = record.icon?.version === SILHOUETTE_VERSION ? record.icon.svg : undefined;
+  let svg = kept;
+  if (svg === undefined)
+    try {
+      svg = silhouetteIcon(shape.geometry);
+    } catch (e) {
+      console.warn(`[physics-sandbox] could not draw ${record.name}'s icon`, e);
+      svg = null;
+    }
+  record.icon = { version: SILHOUETTE_VERSION, svg };
+  shape.icon = svg ?? undefined; // (none: the Imported icon, see menu.js)
+  return { id: record.id, label, icon: Boolean(svg), fresh: kept === undefined };
 }
 
 /** The models imported before, from the cache, each made a shape: [{ id, label }], oldest first. Ones that no longer load are skipped. */
@@ -104,7 +119,10 @@ export async function loadImports() {
   const out = [];
   for (const record of records) {
     try {
-      out.push(await build(record));
+      const model = await build(record);
+      // (its icon made just now: kept with it, for next time)
+      if (model.fresh) withStore('readwrite', (store) => store.put(record)).catch((e) => console.warn('[physics-sandbox] could not keep the icon', e));
+      out.push(model);
     } catch (e) {
       console.warn(`[physics-sandbox] could not load the imported model ${record.name}`, e);
     }

@@ -206,11 +206,12 @@ function centredText(ctx, text, x, cy) {
   ctx.fillText(text, x, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
 }
 
-function drawButtonFrame(ctx, r, { hot, disabled }) {
+/** `warn`: held back while the load is heavy, or Physics → Load then (reddish); `readout`: a value to read, in a well. */
+function drawButtonFrame(ctx, r, { hot, disabled, warn = false, readout = false }) {
   roundRect(ctx, r.x, r.y, r.w, r.h, 18);
-  ctx.fillStyle = disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.10)';
+  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : readout ? 'rgba(0, 0, 0, 0.22)' : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.10)';
   ctx.fill();
-  ctx.strokeStyle = hot ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.16)';
+  ctx.strokeStyle = hot ? 'rgba(255, 255, 255, 0.85)' : warn ? 'rgba(255, 64, 64, 0.55)' : 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = hot ? 4 : 2;
   ctx.stroke();
 }
@@ -395,12 +396,12 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         const { option } = r;
         roundRect(ctx, r.x, r.y, r.w, r.h, 14);
         const hot = option.id === hovered;
-        ctx.fillStyle = hot ? 'rgba(255, 255, 255, 0.24)' : option.selected ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.05)';
+        ctx.fillStyle = option.warn ? 'rgba(255, 64, 64, 0.2)' : hot ? 'rgba(255, 255, 255, 0.24)' : option.selected ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.05)';
         ctx.fill();
-        ctx.strokeStyle = hot || option.selected ? 'rgba(255, 255, 255, 0.6)' : 'rgba(255, 255, 255, 0.12)';
+        ctx.strokeStyle = option.warn ? 'rgba(255, 64, 64, 0.55)' : hot || option.selected ? 'rgba(255, 255, 255, 0.6)' : 'rgba(255, 255, 255, 0.12)';
         ctx.lineWidth = hot ? 4 : 2;
         ctx.stroke();
-        ctx.globalAlpha = option.disabled ? 0.4 : 1;
+        ctx.globalAlpha = option.disabled ? (option.warn ? 0.7 : 0.4) : 1;
         let tx = r.x + INSET;
         if (option.icon) {
           const icon = iconImage(option.icon, redraw);
@@ -433,9 +434,9 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         continue;
       }
       const { item } = r;
-      const hot = (item.id === hovered || parseSlide(hovered)?.id === item.id) && !item.disabled;
-      drawButtonFrame(ctx, r, { hot, disabled: item.disabled });
-      ctx.globalAlpha = item.disabled ? 0.4 : 1;
+      const hot = (item.id === hovered || parseSlide(hovered)?.id === item.id) && !item.disabled && !item.readout;
+      drawButtonFrame(ctx, r, { hot, disabled: item.disabled, warn: item.warn, readout: item.readout });
+      ctx.globalAlpha = item.disabled ? (item.warn ? 0.7 : 0.4) : 1;
       const img = iconImage(item.icon, redraw);
       if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x + INSET, r.y + (r.h - ICON) / 2, ICON, ICON);
       ctx.fillStyle = '#ffffff';
@@ -543,7 +544,7 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
     if (bar) for (const q of [bar.up, bar.down, bar.track]) if (inside(q)) return q.id;
     if (py < viewTop || py > viewBottom) return null;
     const r = rects.slice(1).find((q) => inside(q, q.y - scrollTop));
-    if (!r || r.guide || r.item?.disabled || r.option?.disabled) return null;
+    if (!r || r.guide || r.item?.disabled || r.item?.readout || r.option?.disabled) return null;
     // a slider's track (or a little left of it): the value there
     if (r.item?.slider && px >= sliderTrack(r).x0 - 2 * KNOB) return slideId(r.id, sliderValueAt(r.item, r, px));
     return r.id;

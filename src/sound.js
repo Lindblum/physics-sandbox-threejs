@@ -11,7 +11,7 @@
 // Sliding hisses: noise through a band-pass around both materials' scrape_hz,
 // louder the faster it slides and the harder it presses; a rolling ball rumbles.
 
-const MAX_IMPACTS = 32; // voices ringing at once (more are dropped)
+const MAX_IMPACTS = 48; // voices ringing at once (one more: the oldest's cut short to make room)
 const MAX_SCRAPES = 12;
 const SCRAPE_HOLD = 0.12; // s a slide sound lasts without news of it
 const REF_SIZE = 0.1; // m: the size impact_hz is given for
@@ -21,7 +21,34 @@ let ctx = null;
 let master = null;
 let noise = null;
 let volume = 1; // Options → Accessibility → Volume: 0 (off) to 1
-let impacts = 0;
+const voices = []; // the strikes and pops ringing, oldest first: { out, voice, timer }
+
+/**
+ * A new voice at `at` (a strike's or a pop's), its sounds to go through `voice` (a gain) and be over in
+ * `seconds` (see `done`). Too many ringing: the oldest (the most faded, as a rule) is cut short, so a new
+ * strike is never lost for it.
+ */
+function claimVoice(c, at) {
+  if (voices.length >= MAX_IMPACTS) {
+    const oldest = voices.shift();
+    oldest.voice.gain.setTargetAtTime(0, c.currentTime, 0.01);
+    clearTimeout(oldest.timer);
+    setTimeout(() => oldest.out.disconnect(), 80);
+  }
+  const out = panner(at);
+  const voice = c.createGain();
+  voice.connect(out);
+  const v = { out, voice, timer: 0 };
+  voices.push(v);
+  const done = (seconds) => {
+    v.timer = setTimeout(() => {
+      const i = voices.indexOf(v);
+      if (i >= 0) voices.splice(i, 1);
+      out.disconnect();
+    }, seconds * 1000);
+  };
+  return { voice, done };
+}
 const scrapes = new Map(); // key -> voice
 
 /**
@@ -121,6 +148,32 @@ export function playTick() {
   o.stop(t + dur + 0.02);
 }
 
+/**
+ * The simulation pausing (`down`: three soft notes falling, A5 E5 C5) or going on again (rising, C5 E5 A5):
+ * sines, quiet and short, gently attacked, as it happens often (a menu taking the focus, or giving it back).
+ */
+let lastChime = -Infinity;
+export function playPauseChime(down) {
+  if (!ctx || volume <= 0) return;
+  const t0 = ctx.currentTime;
+  if (t0 - lastChime < 0.08) return; // (a quick flip back and forth: once)
+  lastChime = t0;
+  const notes = down ? [880, 659.25, 523.25] : [523.25, 659.25, 880];
+  notes.forEach((f, i) => {
+    const t = t0 + i * 0.055;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.018, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.connect(g).connect(master);
+    o.start(t);
+    o.stop(t + 0.18);
+  });
+}
+
 function panner(at) {
   const p = ctx.createPanner();
   p.panningModel = 'equalpower';
@@ -148,13 +201,13 @@ function place(p, at) {
 export function impact(material, size, speed, mass, at) {
   const c = running();
   const s = material.sound;
-  if (!c || impacts >= MAX_IMPACTS || (!s.hz && !s.noise)) return;
+  if (!c || (!s.hz && !s.noise)) return;
   const strength = speed * Math.sqrt(Math.min(mass, 50) / 0.1) * 0.4 * s.gain;
   // (a light knock, a nudge: much quieter than its speed alone would say)
   const amp = 0.55 * (1 - Math.exp(-strength)) * (speed * speed) / (speed * speed + SOFT_KNOCK ** 2);
   if (amp < 0.004) return;
   const t = c.currentTime + 0.003;
-  const out = panner(at);
+  const { voice: out, done } = claimVoice(c, at);
   const sizeScale = Math.min(4, Math.max(0.05, REF_SIZE / size));
   const f0 = s.hz * sizeScale * (1 + (Math.random() - 0.5) * 0.06);
   // a harder hit is a sharper one: more of the high partials
@@ -197,11 +250,7 @@ export function impact(material, size, speed, mass, at) {
     burst.stop(t + length + 0.02);
     end = Math.max(end, length + 0.02);
   }
-  impacts++;
-  setTimeout(() => {
-    impacts--;
-    out.disconnect();
-  }, (end + 0.1) * 1000);
+  done(end + 0.1);
 }
 
 /**
@@ -210,9 +259,9 @@ export function impact(material, size, speed, mass, at) {
  */
 export function pop(at, size) {
   const c = running();
-  if (!c || impacts >= MAX_IMPACTS) return;
+  if (!c) return;
   const t = c.currentTime + 0.003;
-  const out = panner(at);
+  const { voice: out, done } = claimVoice(c, at);
   const small = Math.min(3, Math.max(0.5, REF_SIZE / size));
   // the click: noise through a band round a few kHz, over in a few ms
   const click = c.createBufferSource();
@@ -241,11 +290,7 @@ export function pop(at, size) {
   puff.connect(low).connect(pg).connect(out);
   puff.start(t, Math.random() * 1.5);
   puff.stop(t + 0.1);
-  impacts++;
-  setTimeout(() => {
-    impacts--;
-    out.disconnect();
-  }, 250);
+  done(0.25);
 }
 
 /**

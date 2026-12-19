@@ -84,6 +84,31 @@ export function takeGrains(id, by, point, quaternion = new THREE.Quaternion()) {
   for (const b of taken) b.setBodyType(KINEMATIC, true);
   begin(); // (a drag: an action to undo if it moves them)
   hold.start = point.clone();
+  hold.turn0 = quaternion.clone();
+  grainHolds.set(by, hold);
+  return hold;
+}
+
+/** `by` takes every grain (point) of pour `id`, about world point `point`: the whole thing moved and turned at once (the frame's Grab and Rotate). Returns the hold, or null. */
+export function takeWholePour(id, by, point) {
+  const pour = pours.get(id);
+  if (!pour?.bodies.length || pour.bodies.some((b) => b.isKinematic())) return null; // (part of it held already)
+  releaseGrains(by);
+  for (const b of pour.bodies) b.wakeUp();
+  const hold = {
+    id,
+    by,
+    bodies: [...pour.bodies],
+    offsets: pour.bodies.map((b) => new THREE.Vector3().copy(b.translation()).sub(point)),
+    point: point.clone(),
+    turn: new THREE.Quaternion(),
+    turn0: new THREE.Quaternion(),
+    velocity: new THREE.Vector3(),
+    last: null,
+    start: point.clone(),
+  };
+  for (const b of hold.bodies) b.setBodyType(KINEMATIC, true);
+  begin();
   grainHolds.set(by, hold);
   return hold;
 }
@@ -103,16 +128,16 @@ export function moveGrains(by, point, quaternion, dt) {
   hold.bodies.forEach((b, i) => b.setNextKinematicTranslation(_v.copy(hold.offsets[i]).applyQuaternion(_q.copy(hold.turn)).add(point)));
 }
 
-/** `by` lets go: its grains fly on at the speed they were moving. */
-export function releaseGrains(by) {
+/** `by` lets go: its grains fly on at the speed they were moving (`still`: stopped where they are). */
+export function releaseGrains(by, still = false) {
   const hold = grainHolds.get(by);
   grainHolds.delete(by);
   if (hold) {
-    if (hold.point.distanceTo(hold.start) > 0.01) commit();
+    if (hold.point.distanceTo(hold.start) > 0.01 || (hold.turn0 && hold.turn.angleTo(hold.turn0) > 0.01)) commit();
     else drop();
   }
   if (!hold || !pours.has(hold.id)) return;
-  const v = hold.velocity.clampLength(0, MAX_THROW);
+  const v = still ? new THREE.Vector3() : hold.velocity.clampLength(0, MAX_THROW);
   for (const b of hold.bodies) {
     b.setBodyType(DYNAMIC, true);
     b.setLinvel(v, true);

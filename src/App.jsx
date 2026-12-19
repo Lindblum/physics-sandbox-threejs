@@ -11,10 +11,17 @@ import { CardboardOverlay, canUseCardboard, enterCardboard, exitCardboard } from
 import { startingBodies, withNewId } from './Physics.jsx';
 import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory, undo } from './history.js';
 import { openScene, saveScene } from './sceneFile.js';
-import { initSound, playTick, setVolume, wakeSoundInXR } from './sound.js';
+import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
+import { gyroName, gyroSupported, requestGyro, restoreGyro, subscribeGyro } from './gyro.js';
+import { focusMenu, gyroUse } from './Gamepad.jsx';
+import { axisSpace, modeLabel } from './Gizmo.jsx';
+import { getMenuFocus, subscribeMenuFocus } from './menuFocus.js';
+import { ColorPicker, cancelPicker, openPicker } from './ColorPicker.jsx';
+import { TRANSFORM_PREFIX, closeTransformMenu, getTransformMenu, subscribeTransformMenu, transformActions } from './transformMenu.js';
+import { THROTTLED_KINDS, getPerf, setPerfVSync, setPerfWatched, startPerf, subscribePerf } from './perf.js';
 import { Stopped, rememberError, takeLastError } from './Recovery.jsx';
 import { setVibration } from './grip.js';
-import { isAllowed, materialById } from './materials.js';
+import { isAllowed, materialById, materialKind } from './materials.js';
 import { importModel, loadImports, pickModelFile, removeImport } from './imports.js';
 import {
   ALLOW,
@@ -51,10 +58,13 @@ import {
   pairHalves,
   possibleSliderNames,
   settingItems,
+  transformPanel,
+  materialListOf,
   slideEndId,
   slideId,
   snapToSlider,
   VIBRATION,
+  GYRO_SENSITIVITY,
   VOLUME,
   CLOTH_DETAIL,
   GRAIN_DETAIL,
@@ -167,6 +177,7 @@ function loadEffects() {
     liquidSurfaces: flag('liquidSurfaces', true),
     grid: flag('grid', false),
     collisionMesh: flag('collisionMesh', false),
+    globalAxes: flag('globalAxes', false), // (Physics → Transform Axes: Global)
     particles: saved.particles === 'low' ? 'low' : 'high',
   };
 }
@@ -183,6 +194,19 @@ const ACCESSIBILITY_KEY = 'physics-sandbox.accessibility';
 const XR_RESOLUTION_KEY = 'physics-sandbox.xrResolution';
 const VSYNC_KEY = 'physics-sandbox.vsync';
 const ALLOW_KEY = 'physics-sandbox.allow';
+const NONE = Object.freeze([]); // (no kinds held back)
+const CONTROLS_KEY = 'physics-sandbox.controls'; // Controls → Gyro Turning, Gyro Sensitivity
+
+/** Controls, as last left: { gyroTurning, gyroSensitivity }. */
+function loadControls() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(CONTROLS_KEY)) ?? {};
+  } catch {
+    // (storage blocked or unreadable: the defaults)
+  }
+  return { gyroTurning: saved.gyroTurning === true, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, saved.gyroSensitivity) };
+}
 
 /** Physics' Allow toggles, as last left: { soft, jiggle, fluid, cloth, grains, particle }, each on unless switched off. */
 function loadAllowed() {
@@ -285,6 +309,15 @@ function useViewerState() {
   const [phoneStereo, setPhoneStereo] = useState(true); // phone XR: two lens-corrected eyes
   const [handheld, setHandheld] = useState(false); // the motion-sensor view is showing (phones without AR)
   const [paused, setPaused] = useState(false); // the simulation
+  // a menu panel with the controls' focus (Options, the Edit panel, the Transform menu) pauses it too; a soft chime each way
+  const menuFocused = useSyncExternalStore(subscribeMenuFocus, getMenuFocus);
+  const simPaused = paused || menuFocused;
+  const wasPaused = useRef(simPaused);
+  useEffect(() => {
+    if (wasPaused.current === simPaused) return;
+    wasPaused.current = simPaused;
+    playPauseChime(simPaused);
+  }, [simPaused]);
   const [keepXRPose, setKeepXRPose] = useState(false); // the XR session is starting again (XR Resolution)
   const [menuOpen, setMenuOpen] = useState(true); // shared by the windowed and XR panels
   const [tools, setTools] = useState(loadTools); // the Tools panel: { tool, material, open }, likewise
@@ -297,6 +330,7 @@ function useViewerState() {
     }
   }, [reflections]);
   const [effects, setEffects] = useState(loadEffects); // Options → Display's costly effects (see loadEffects)
+  axisSpace.global = effects.globalAxes; // (read by the frame and the gamepad each frame)
   useEffect(() => {
     try {
       localStorage.setItem(EFFECTS_KEY, JSON.stringify(effects));
@@ -340,6 +374,14 @@ function useViewerState() {
   const [accessibility, setAccessibility] = useState(loadAccessibility); // { volume, vibration, textSize, controllerGuide }
   useEffect(() => setVolume(accessibility.volume), [accessibility.volume]);
   useEffect(() => setVibration(accessibility.vibration), [accessibility.vibration]);
+  const [controls, setControls] = useState(loadControls); // { gyroTurning, gyroSensitivity }
+  useEffect(() => {
+    try {
+      localStorage.setItem(CONTROLS_KEY, JSON.stringify(controls));
+    } catch {
+      // (not remembered)
+    }
+  }, [controls]);
   const unmutedVolume = useRef(VOLUME.default); // (M: muted, then back to this)
   useEffect(() => {
     try {
@@ -465,9 +507,18 @@ function useViewerState() {
         setDropdowns(toggleAlone(id, siblings));
       },
       closeDropdown: (id) => setDropdowns((list) => list.filter((x) => x !== id)),
+      // the Edit panel's Material group open (the others shut), and in it only dropdown `list` (null: none)
+      openMaterial: (list, items) => {
+        const groups = items.filter((item) => item.group).map((g) => g.id);
+        setGroups((open) => [...open.filter((x) => !groups.includes(x)), 'material']);
+        const siblings = settingItems(items.filter((item) => item.group)).map((item) => item.id);
+        setDropdowns((open) => [...open.filter((x) => !siblings.includes(x)), ...(list ? [list] : [])]);
+      },
       dragTextSize,
       commitTextSize,
       toggleControllerGuide: () => setAccessibility((a) => ({ ...a, controllerGuide: !a.controllerGuide })),
+      toggleGyroTurning: () => setControls((c) => ({ ...c, gyroTurning: !c.gyroTurning })),
+      setGyroSensitivity: (v) => setControls((c) => ({ ...c, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, v) })),
       setXRResolution: (v) => setXRResolution(snapToSlider(XR_RESOLUTION, v)),
       toggleVSync: () => setVSync((v) => !v),
       setStereoDepth: (v) => setStereo((s) => ({ ...s, stereoDepth: snapToSlider(STEREO_DEPTH, v) })),
@@ -501,10 +552,12 @@ function useViewerState() {
     stereo: phoneStereo,
     handheld,
     paused,
+    simPaused, // (what the physics does: paused, or a menu focused)
     menuOpen,
     groups,
     dropdowns,
     ...accessibility,
+    ...controls,
     ...stereo,
     textSizeDragged,
     vsync,
@@ -520,9 +573,9 @@ function useKeyboard(actions) {
     const keymap = {
       // 1 to 5: the tools in order
       ...Object.fromEntries(TOOLS.slice(0, 10).map((t, i) => [`Digit${(i + 1) % 10}`, () => actions.setTool(t.value)])),
-      KeyG: actions.toggleGravity,
+      'Shift+KeyG': actions.toggleGravity, // (G alone: the selected object's Grab handles, Gizmo.jsx)
+      'Shift+KeyA': () => actions.toggleEffect('globalAxes'), // Transform Axes: Local / Global
       KeyP: actions.togglePause,
-      KeyR: actions.resetBodies,
       KeyM: actions.toggleMute,
       Enter: actions.toggleMenu,
       NumpadEnter: actions.toggleMenu,
@@ -538,7 +591,7 @@ function useKeyboard(actions) {
         return;
       }
       if (e.repeat || e.ctrlKey || e.metaKey) return;
-      const action = keymap[e.code];
+      const action = (e.shiftKey && keymap[`Shift+${e.code}`]) || keymap[e.code];
       if (!action) return;
       e.preventDefault();
       action();
@@ -637,14 +690,22 @@ function MenuList({ items, onSelect }) {
 /** One button (and, open, its group's settings or its dropdown's choices). */
 function menuEntry(item, onSelect) {
   const open = (item.group ?? item.dropdown)?.open;
-  if (item.color) {
-    // a colour (as archery-threejs's): its value, and a swatch that opens the browser's colour picker
+  if (item.readout)
+    // a value to read, not to press (Physics → Load)
     return (
-      <label key={item.id} className={`menu-btn menu-color${item.disabled ? ' disabled' : ''}`} title={item.title} data-menu-id={item.id}>
+      <div key={item.id} className={`menu-btn menu-readout${item.warn ? ' warn' : ''}`} title={item.title} data-menu-id={item.id}>
         <Icon name={item.icon} />
         <Label text={item.label} />
-        <input type="color" value={item.color.value} disabled={item.disabled} aria-label={splitLabel(item.label).name} onChange={(e) => onSelect(colorId(item.id, e.target.value))} />
-      </label>
+      </div>
+    );
+  if (item.color) {
+    // a colour (as archery-threejs's): its value, and a swatch; pressed, it opens the colour picker (ColorPicker.jsx)
+    return (
+      <button key={item.id} type="button" className={`menu-btn menu-color${item.disabled ? ' disabled' : ''}`} disabled={item.disabled} title={item.title} data-menu-id={item.id} onClick={() => onSelect(item.id)}>
+        <Icon name={item.icon} />
+        <Label text={item.label} />
+        <span className="menu-swatch" style={{ backgroundColor: item.color.value }} />
+      </button>
     );
   }
   if (item.slider) {
@@ -672,7 +733,7 @@ function menuEntry(item, onSelect) {
   return (
     <Fragment key={item.id}>
       <button
-        className="menu-btn"
+        className={`menu-btn${item.warn ? ' warn' : ''}`}
         data-menu-id={item.id}
         disabled={item.disabled}
         title={item.title}
@@ -696,7 +757,7 @@ function menuEntry(item, onSelect) {
             const button = (
               <button
                 key={option.id}
-                className={`menu-option${option.selected ? ' selected' : ''}${option.remove ? ' removable' : ''}`}
+                className={`menu-option${option.selected ? ' selected' : ''}${option.remove ? ' removable' : ''}${option.warn ? ' warn' : ''}`}
                 role="option"
                 data-menu-id={option.id}
                 aria-selected={option.selected}
@@ -933,6 +994,56 @@ function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, 
   );
 }
 
+/**
+ * What's in hand, at the top in the middle (as archery-threejs shows its course): the selected object's
+ * transform mode (Grab, Scale, Rotate: Gizmo.jsx's, read each frame, as it isn't React state), else the tool.
+ */
+function ActiveLabel({ tool }) {
+  const [mode, setMode] = useState(null);
+  useEffect(() => {
+    let frame;
+    const tick = () => {
+      setMode(modeLabel());
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <div className="active-label">{mode ?? tool}</div>
+  );
+}
+
+/**
+ * The Transform context menu, windowed: one panel beside the selected object (Scene.jsx places it each
+ * frame, `.hud-context`). Escape or a press outside it closes it.
+ */
+function TransformMenu({ panel, onSelect }) {
+  useEffect(() => {
+    const onDown = (e) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.hud-context')) closeTransformMenu();
+    };
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation(); // (not Options too)
+      closeTransformMenu();
+      playTick();
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, []);
+  return (
+    <div className="hud-stack hud-context" style={{ visibility: 'hidden' }}>
+      <Panel panel={panel} onSelect={onSelect} />
+    </div>
+  );
+}
+
 /** One panel of the template: its toggle button, top left; open, its title beside it and its items beneath. */
 function Panel({ panel, onSelect, error, size, onResize, stretch, right }) {
   const { toggle, open } = panel;
@@ -1007,6 +1118,12 @@ export default function App() {
   const headset = useMemo(isHeadsetBrowser, []);
   const sessionActive = useSyncExternalStore(store.subscribe, getSessionActive);
   const input = useSyncExternalStore(subscribeLastInput, getLastInput); // (the input last touched: Options → Controls shows it)
+  // Controls → Gyro Turning: the pad picked before is found again by itself; Find Gyro Controller picks one (gyro.js)
+  const gyro = useSyncExternalStore(subscribeGyro, gyroName);
+  const [gyroStatus, setGyroStatus] = useState(null);
+  useEffect(() => {
+    restoreGyro();
+  }, []);
   // the mouse's arrow hidden while another input (a gamepad, the XR controllers) was last touched; moved, it's back
   useEffect(() => {
     document.documentElement.classList.toggle('no-cursor', input !== 'mk');
@@ -1018,7 +1135,12 @@ export default function App() {
   const views = useMemo(() => availableViews({ phone, headset, xrSupported }), [phone, headset, xrSupported]);
   // derived from the session, so the panel can never disagree with what is showing
   const view = inXR ? (phone ? (viewerState.stereo ? 'phoneViewer' : 'phoneAR') : 'hmd') : viewerState.screenView;
-  const state = { ...viewerState, view, ...history };
+  // the load (perf.js): Physics → Load shows it; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
+  useEffect(startPerf, []);
+  setPerfVSync(viewerState.vsync);
+  setPerfWatched(viewerState.groups.includes('physics'));
+  const perf = useSyncExternalStore(subscribePerf, getPerf);
+  const state = { ...viewerState, view, ...history, load: perf.load, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
   const passthroughAvailable = Boolean(support.ar) || phone;
   // Phone AR's single view shows the windowed panel over the scene rather than
   // a panel in it: the motion-sensor view is the page itself, an AR session
@@ -1141,14 +1263,31 @@ export default function App() {
         ? `XR: phone AR, tracked, ${state.stereo ? 'stereo' : 'mono'}`
         : `XR: headset ${sessionMode === 'immersive-ar' ? 'AR' : 'VR'}`;
 
-  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { passthroughAvailable, views, phone, input, checking: !support.checked && !phone });
+  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { passthroughAvailable, views, phone, input, perf, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus } });
+  gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
+  gyroUse.sensitivity = state.gyroSensitivity;
   const tools = toolsPanel({ ...state, inXR });
+  // Set Material just taken up: the controls' focus on the material chosen, once its list is open
+  const seekMaterial = useRef(false);
+  useEffect(() => {
+    if (!seekMaterial.current) return;
+    seekMaterial.current = false;
+    const material = tools.items.find((item) => item.id === 'material')?.group;
+    const chosen = material?.items.flatMap((item) => (item.dropdown?.open ? item.dropdown.options : [])).find((o) => o.selected);
+    focusMenu('tools', chosen?.id ?? MATERIAL_RANDOM, 'setMaterial');
+  });
+  // the colour picker closes with the Color tool put down, or in XR
+  useEffect(() => {
+    if (state.tool !== 'color' || inXR) cancelPicker();
+  }, [state.tool, inXR]);
   const onSelect = (id) => {
     const slide = parseSlide(id);
     // every button and choice clicks (as in grid-game-threejs); a slider's drag and release don't
     if (!slide && !parseSlideEnd(id) && !parseColor(id)) playTick();
-    if (slide) slideTo(slide.id, slide.value);
+    if (id.startsWith(TRANSFORM_PREFIX)) transformActions.run?.(id); // (the Transform menu's: Scene's, which holds the selection)
+    else if (slide) slideTo(slide.id, slide.value);
     else if (parseColor(id)?.id === 'paintColor') actions.setPaintColor(parseColor(id).value);
+    else if (id === 'paintColor') !inXR && openPicker(state.paintColor);
     else if (parseSlideEnd(id) === 'textSize') actions.commitTextSize();
     else if (parseSlideEnd(id) === 'xrResolution') setRestartWanted(true); // (let go: the new resolution takes a new session)
     else if (id.startsWith(PICK_PREFIX)) {
@@ -1202,15 +1341,24 @@ export default function App() {
         },
       );
     else if (id === 'controllerGuide') actions.toggleControllerGuide();
+    else if (id === 'gyroTurning') actions.toggleGyroTurning();
+    else if (id === 'findGyro') {
+      // the browser's device chooser (it needs this press: a gamepad's can't open it)
+      setGyroStatus(null);
+      requestGyro()
+        .then((found) => setGyroStatus(found === '' ? 'No Gyro in It' : null))
+        .catch(() => setGyroStatus('Not Found'));
+    }
     else if (id === 'vsync') actions.toggleVSync();
     else if (id === 'reflections') actions.toggleReflections();
-    else if (['grid', 'collisionMesh', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'particles'].includes(id)) actions.toggleEffect(id);
+    else if (['grid', 'collisionMesh', 'globalAxes', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'particles'].includes(id)) actions.toggleEffect(id);
     else if (id === SCALE_RESET) actions.resetScale();
   };
   const slideTo = (id, value) => {
     if (id === 'textSize') actions.dragTextSize(value);
     else if (id === 'volume') actions.setVolume(value);
     else if (id === 'vibration') actions.setVibration(value);
+    else if (id === 'gyroSensitivity') actions.setGyroSensitivity(value);
     else if (['physicsRate', 'grainDetail', 'clothDetail', 'liquidDetail'].includes(id)) actions.setDetail(id, value);
     else if (id === 'xrResolution') actions.setXRResolution(value);
     else if (id === 'stereoDepth') actions.setStereoDepth(value);
@@ -1234,15 +1382,15 @@ export default function App() {
   const choose = (id, value) => {
     if (id === 'tool') {
       actions.setTool(value);
-      // Color taken up, windowed: its colour picker opens (the press still counts as the gesture it needs)
-      if (value === 'color' && !inXR)
-        requestAnimationFrame(() => {
-          try {
-            document.querySelector('.hud-stack-right [data-menu-id="paintColor"] input[type="color"]')?.showPicker?.();
-          } catch {
-            // (no picker without a gesture: its swatch opens it)
-          }
-        });
+      // Color taken up, windowed: its colour picker opens
+      if (value === 'color' && !inXR) openPicker(state.paintColor);
+      // Set Material taken up: the Edit panel's Material opened at the material chosen, the controls' focus on it
+      if (value === 'setMaterial') {
+        if (!tools.open) actions.toggleTools();
+        const list = state.material === 'random' ? null : MATERIAL_LISTS.find((l) => MATERIAL_CHOICES.some((c) => c.value === state.material && c.material && materialListOf(c.material) === l.id))?.id;
+        actions.openMaterial(list, tools.items);
+        seekMaterial.current = true;
+      }
     }
     else if (MODEL_LISTS.some((list) => list.id === id)) actions.setModel(value);
     else if (id === 'material' || MATERIAL_LISTS.some((list) => list.id === id)) actions.setMaterial(value);
@@ -1267,7 +1415,11 @@ export default function App() {
   const halfNames = useMemo(() => possibleHalfNames({ passthroughAvailable, views }), [passthroughAvailable, views]);
   // the panels' template, shared by the windowed and XR renderers; the View
   // panel only where a headset can be used
-  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools };
+  // the Transform context menu, open for an object (transformMenu.js)
+  const transformFor = useSyncExternalStore(subscribeTransformMenu, getTransformMenu);
+  const transformOf = transformFor != null ? state.bodies.find((b) => b.id === transformFor) : null;
+  const transform = transformOf ? transformPanel({ gravity: transformOf.gravity !== false }) : null;
+  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform };
   const leftPanels = [panels.options, ...(panels.view ? [panels.view] : [])];
 
   return (
@@ -1301,10 +1453,10 @@ export default function App() {
               setBodies={actions.setBodies}
               registry={registry}
               onScale={actions.setSceneScale}
-              setClip={(c) => {
-                // (copied: Paste taken up, to put it down)
+              setClip={(c, keep) => {
+                // (copied: Paste taken up, to put it down; Ctrl+C / Ctrl+X keep the tool in hand)
                 actions.setClip(c);
-                actions.setTool('paste');
+                if (!keep) actions.setTool('paste');
               }}
               resetScale={state.scaleReset}
             />
@@ -1325,6 +1477,9 @@ export default function App() {
       ) : (
         <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
       )}
+      <ColorPicker onPick={(hex) => onSelect(colorId('paintColor', hex))} />
+      {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} />}
+      {!sessionActive && !state.handheld && <ActiveLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
     </>
   );
 }

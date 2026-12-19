@@ -9,22 +9,24 @@ import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
 import { XRPanel } from './XRMenuPanel.jsx';
 import { Probes, useControllerGrips } from './Grab.jsx';
-import { SCREEN_STEREO_VIEWS, SOLID_BACKGROUND } from './menu.js';
+import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
 import { AirDrag, BounceThreshold, Bubbles, ContactSounds, Disc, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
 import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, wireAt, wireOf } from './shapes.js';
-import { AxisGizmo, Stretcher } from './Gizmo.jsx';
-import { materialById, randomMaterial } from './materials.js';
+import { AxisGizmo, Stretcher, axisLock, gizmoMode, modeLabel } from './Gizmo.jsx';
+import { TRANSFORM, closeTransformMenu, getTransformMenu, openTransformMenu, transformActions } from './transformMenu.js';
+import { materialById, materialKind, randomMaterial } from './materials.js';
 import { Fluids } from './Fluids.jsx';
 import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
 import { SideBySide } from './SideBySide.jsx';
-import { GamepadControls, turnHeld } from './Gamepad.jsx';
+import { GamepadControls, focusMenu, placeSize, turnHeld } from './Gamepad.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { getLastInput } from './controlsGuide.js';
 import { record } from './history.js';
+import { playTick } from './sound.js';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -348,7 +350,192 @@ const _hand = new THREE.Vector3();
  * player's size (the scene scale's inverse); `onScale(scale)` hears it
  * change; `resetScale` changing puts it back to real size, where you stand.
  */
-function Player({ origin, panels, registry, holds, stretcher, onPick, textSize, homeScale, onScale, onResize, resetScale, placing, onPlace, surfaces, previews, menus, onSelect, onFocus, children }) {
+const _ctxAt = new THREE.Vector3();
+const _ctxSide = new THREE.Vector3();
+const _ctxEye = new THREE.Vector3();
+const _ctxScale = new THREE.Vector3();
+const _ctxUp = new THREE.Vector3(0, 1, 0);
+const CONTEXT_GAP_PX = 16; // windowed: the Transform menu this far right of the object's side
+const CONTEXT_GAP_M = 0.06; // in XR: this far
+
+/** The Transform menu, windowed (`.hud-context`, App.jsx), kept beside object `id` on screen: on its right, or its left near the edge. */
+/**
+ * Where object `id` is, into `out`, and how far it reaches from there (m), for the Transform menu
+ * beside it: a solid's middle and radius, as resized; a soft body's, cloth's, grains' or liquid's
+ * middle and its points' furthest from it. Null if it's gone.
+ */
+function objectSpot(registry, id, out) {
+  const entry = id != null ? registry.get(id) : null;
+  const body = entry?.body.current;
+  if (body) {
+    out.copy(body.translation());
+    return (entry.shape.radius ?? 0.1) * (entry.measure?.size && entry.shape.size ? entry.measure.size / entry.shape.size : 1);
+  }
+  const pour = id != null ? pours.get(id) : null;
+  if (!pour?.bodies.length) return null;
+  pourCentre(id, out);
+  let reach = 0.05;
+  for (const b of pour.bodies) {
+    const p = b.translation();
+    reach = Math.max(reach, Math.hypot(p.x - out.x, p.y - out.y, p.z - out.z));
+  }
+  return reach;
+}
+
+function TransformPlacement({ registry, id }) {
+  const camera = useThree((s) => s.camera);
+  const gl = useThree((s) => s.gl);
+  useFrame(() => {
+    const el = document.querySelector('.hud-context');
+    if (!el) return;
+    const reach = objectSpot(registry, id, _ctxAt);
+    if (reach == null) return;
+    const rect = gl.domElement.getBoundingClientRect();
+    const toScreen = (v) => [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height];
+    // its side: as far right on screen as it reaches
+    _ctxSide.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(reach).add(_ctxAt).project(camera);
+    _ctxAt.project(camera);
+    const [x, y] = toScreen(_ctxAt);
+    const [sideX] = toScreen(_ctxSide);
+    const r = Math.abs(sideX - x);
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    let left = x + r + CONTEXT_GAP_PX;
+    const onLeft = left + w > window.innerWidth - 12; // (no room on its right: on its left)
+    if (onLeft) left = x - r - CONTEXT_GAP_PX - w;
+    left = Math.max(12, left);
+    const top = THREE.MathUtils.clamp(y - h / 2, 12, Math.max(12, window.innerHeight - h - 12));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    // its speech bubble's tail (styles.css), on the side toward the object, level with it (kept off the corners)
+    el.dataset.tail = onLeft ? 'right' : 'left';
+    el.style.setProperty('--tail-y', `${THREE.MathUtils.clamp(y - top, 18, Math.max(18, h - 18))}px`);
+    el.style.visibility = _ctxAt.z < 1 ? 'visible' : 'hidden'; // (behind the camera: hidden)
+  });
+  return null;
+}
+
+/** The Transform menu in XR (`groupRef`, an XRPanel's), kept beside object `id`: on its right as you see it, facing you. */
+function TransformXRPlacement({ registry, id, groupRef }) {
+  const gl = useThree((s) => s.gl);
+  // its speech bubble's tail: a triangle from the panel's edge to just short of the object, the panel's slab colour
+  const tail = useRef(null);
+  const tailGeometry = useMemo(() => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3)), []);
+  const tailMaterial = useMemo(() => new THREE.MeshBasicMaterial({ color: 0x1c2230, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }), []);
+  useEffect(() => () => (tailGeometry.dispose(), tailMaterial.dispose()), [tailGeometry, tailMaterial]);
+  useFrame(() => {
+    const g = groupRef.current;
+    const t = tail.current;
+    if (t) t.visible = false;
+    if (!g || !g.parent || !gl.xr.isPresenting) return;
+    const reach = objectSpot(registry, id, _ctxAt);
+    if (reach == null) return;
+    gl.xr.getCamera().getWorldPosition(_ctxEye);
+    _ctxMid.copy(_ctxAt); // (the object's middle, for the tail)
+    _ctxSide.subVectors(_ctxAt, _ctxEye).cross(_ctxUp).normalize(); // (the way ahead × up: right)
+    _ctxAt.addScaledVector(_ctxSide, reach + CONTEXT_GAP_M);
+    g.parent.updateWorldMatrix(true, false);
+    g.parent.getWorldScale(_ctxScale);
+    g.scale.setScalar(1 / _ctxScale.x); // (life size, whatever the player's)
+    g.position.copy(g.parent.worldToLocal(_ctxAt.clone()));
+    _ctxEye.y = _ctxAt.y; // (upright, turned to you)
+    g.lookAt(_ctxEye);
+    // its left edge there, its middle level with the object (the panel's bounds: see XRMenuPanel.jsx)
+    const b = g.userData.bounds;
+    if (b) {
+      g.translateX(-b.left * g.scale.x);
+      g.translateY(-((b.top + b.bottom) / 2) * g.scale.x);
+    }
+    // the tail: its base on the panel's left edge, level with the object (life size), its tip TAIL_SHORT_M short of the object's side
+    if (t?.parent) {
+      const pos = tailGeometry.attributes.position;
+      const tip = _ctxTip.copy(_ctxMid).addScaledVector(_ctxSide, reach + TAIL_SHORT_M);
+      const corners = [_ctxAt.clone().addScaledVector(_ctxUp, TAIL_HALF_M), tip, _ctxAt.clone().addScaledVector(_ctxUp, -TAIL_HALF_M)];
+      t.parent.updateWorldMatrix(true, false);
+      corners.forEach((c, i) => {
+        t.parent.worldToLocal(c);
+        pos.setXYZ(i, c.x, c.y, c.z);
+      });
+      pos.needsUpdate = true;
+      tailGeometry.computeBoundingSphere();
+      t.visible = true;
+    }
+  });
+  return <mesh ref={tail} geometry={tailGeometry} material={tailMaterial} visible={false} frustumCulled={false} renderOrder={-1} raycast={() => null} />;
+}
+const TAIL_HALF_M = 0.012; // the XR Transform menu's tail: half as tall where it leaves the panel...
+const TAIL_SHORT_M = 0.012; // ...its tip this far from the object's side (the gap's rest: CONTEXT_GAP_M)
+const _ctxMid = new THREE.Vector3();
+const _ctxTip = new THREE.Vector3();
+
+const LABEL_AHEAD = 0.3; // the chest label (XR): m before the head...
+const LABEL_DOWN = 0.5; // ...m below the eyes...
+const LABEL_FOLLOW = 4; // ...swinging round after the way the head faces, this much per second (archery-threejs's plaque)
+const LABEL_SIZE = [0.2, 0.075]; // m
+const _lblHead = new THREE.Vector3();
+const _lblDir = new THREE.Vector3();
+const _lblScale = new THREE.Vector3();
+
+/**
+ * In XR, what's in hand (the selected object's transform mode, else tool `tool`) on a small plaque low in
+ * front of the chest, turned to the eyes, as archery-threejs shows its course. Life size for the player
+ * (`origin`'s scale).
+ */
+function ChestLabel({ origin, tool }) {
+  const gl = useThree((s) => s.gl);
+  const plaque = useMemo(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = Math.round((512 * LABEL_SIZE[1]) / LABEL_SIZE[0]);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(...LABEL_SIZE), new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false }));
+    mesh.renderOrder = 10;
+    mesh.raycast = () => null;
+    return { canvas, texture, mesh, text: null, yaw: null };
+  }, []);
+  useEffect(
+    () => () => {
+      plaque.texture.dispose();
+      plaque.mesh.geometry.dispose();
+      plaque.mesh.material.dispose();
+    },
+    [plaque],
+  );
+  useFrame((_, delta) => {
+    if (!gl.xr.isPresenting) return;
+    const text = modeLabel() ?? tool;
+    if (text !== plaque.text) {
+      plaque.text = text;
+      const { canvas } = plaque;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.beginPath();
+      ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, 28);
+      ctx.fillStyle = 'rgba(12, 16, 28, 0.85)';
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 64px system-ui, sans-serif';
+      ctx.fillText(text, canvas.width / 2, canvas.height * 0.52, canvas.width - 40);
+      plaque.texture.needsUpdate = true;
+    }
+    const cam = gl.xr.getCamera();
+    cam.getWorldPosition(_lblHead);
+    cam.getWorldDirection(_lblDir);
+    const yaw = Math.atan2(-_lblDir.x, -_lblDir.z);
+    if (plaque.yaw == null) plaque.yaw = yaw;
+    else plaque.yaw += Math.atan2(Math.sin(yaw - plaque.yaw), Math.cos(yaw - plaque.yaw)) * Math.min(1, delta * LABEL_FOLLOW);
+    const k = origin.current ? origin.current.getWorldScale(_lblScale).x : 1;
+    plaque.mesh.scale.setScalar(k);
+    plaque.mesh.position.set(_lblHead.x - Math.sin(plaque.yaw) * LABEL_AHEAD * k, _lblHead.y - LABEL_DOWN * k, _lblHead.z - Math.cos(plaque.yaw) * LABEL_AHEAD * k);
+    plaque.mesh.lookAt(_lblHead);
+  });
+  return <primitive object={plaque.mesh} />;
+}
+
+function Player({ origin, panels, registry, holds, stretcher, onPick, textSize, homeScale, onScale, onResize, resetScale, placing, onPlace, surfaces, previews, menus, onSelect, onFocus, onTransform, children }) {
   const left = useRef(null);
   const right = useRef(null);
   const probes = useMemo(() => ({ left, right }), []);
@@ -374,6 +561,7 @@ function Player({ origin, panels, registry, holds, stretcher, onPick, textSize, 
     menus,
     onSelect,
     onFocus,
+    onTransform,
   });
   // back to real size: the floor the real floor again, your head where it was over it
   useEffect(() => {
@@ -408,12 +596,17 @@ const TURN_PER_PX = 0.01; // radians an object turns per pixel Select's right bu
  */
 const toolPointer = (e) => !e.internalPointer || e.pointerType === 'ray';
 
+/** Whether material `id` (or 'random': rigid solids only) is of a kind `throttled` holds back (perf.js: while the load's heavy). */
+const heldBack = (id, throttled = []) => id !== 'random' && throttled.includes(materialKind(materialById(id)));
+
 /**
  * What Add Model (the model chosen) or Paste would make now: { shape, material
- * (an id, or 'random'), transform?, name? }, or null with another tool (or nothing copied).
+ * (an id, or 'random'), transform?, name? }, or null with another tool (or nothing copied),
+ * or while its material's held back (`throttled`: no wireframe, nothing made).
  */
-function placingSpec(tool, model, material, clip) {
-  return tool === 'add' ? { shape: SHAPES[model] ? model : 'cube', material } : tool === 'paste' ? clip : null;
+function placingSpec(tool, model, material, clip, throttled) {
+  const spec = tool === 'add' ? { shape: SHAPES[model] ? model : 'cube', material } : tool === 'paste' ? clip : null;
+  return spec && heldBack(spec.material, throttled) ? null : spec;
 }
 
 const _yaw = new THREE.Quaternion();
@@ -456,8 +649,8 @@ function made(spec, position, quaternion, allowed) {
  * (pointer id -> object id), for its label. Returns [handlers(id) for an
  * object's mesh, handlers for the disc's, click(e, id) for the grains'].
  */
-function useTools({ tool, model, material, allowed, clip, setClip, registry, bodies, holds, setBodies, pointed, setSelected, preview, xrPlaces, paint, rematerial }) {
-  const spec = placingSpec(tool, model, material, clip);
+function useTools({ remove, tool, model, material, allowed, throttled, clip, setClip, registry, bodies, holds, setBodies, pointed, setSelected, preview, xrPlaces, paint, rematerial }) {
+  const spec = placingSpec(tool, model, material, clip, throttled);
   const controls = useThree((s) => s.controls);
   const drag = useRef(null); // { id, pointerId, ray, distance, offset }, or turning: { id, pointerId, turn: true }
   const camera = useThree((s) => s.camera);
@@ -519,10 +712,8 @@ function useTools({ tool, model, material, allowed, clip, setClip, registry, bod
       e.stopPropagation();
       const def = registry.get(id)?.def ?? bodies.find((b) => b.id === id);
       if (!def) return;
-      if (tool === 'delete') {
-        record();
-        setBodies((list) => list.filter((b) => b.id !== id));
-      } else if (tool === 'color') paint(id);
+      if (tool === 'delete') remove(id);
+      else if (tool === 'color') paint(id);
       else if (tool === 'setMaterial') rematerial(id);
       else setClip(clipOf(def)); // (and Paste taken up: see App.jsx)
       return;
@@ -609,12 +800,15 @@ const _centre = new THREE.Vector2(0, 0);
  * touched: resting on the first surface straight ahead of the middle of the screen (as the select
  * reticle), in `previewRef`. `placeRef.current` is set to a function that makes it there (A's), or null.
  */
-function PadPreview({ enabled, spec, surfaces, previewRef, placeRef, onPlace }) {
+function PadPreview({ enabled, spec: given, surfaces, previewRef, placeRef, onPlace }) {
   const camera = useThree((s) => s.camera);
   const was = useRef(false);
   useFrame(() => {
     const p = previewRef.current;
-    const on = enabled && spec && getLastInput() === 'pad';
+    const on = enabled && given && getLastInput() === 'pad';
+    // (LT / RT's size: Gamepad.jsx's placeSize, on what it was made at)
+    const k = placeSize.k;
+    const spec = !given || Math.abs(k - 1) < 1e-4 ? given : { ...given, transform: [...(given.transform ? new THREE.Matrix3().fromArray(given.transform) : new THREE.Matrix3()).multiplyScalar(k).elements] };
     placeRef.current = null;
     if (!on) {
       if (was.current && p) p.visible = false; // (handed back to the mouse: hidden until it moves)
@@ -839,7 +1033,9 @@ function hoverMaterials(color) {
   ];
 }
 const [HOVER_SEEN, HOVER_HIDDEN] = hoverMaterials(WIRE_MATERIAL.color);
-const [HOVER_DELETE_SEEN, HOVER_DELETE_HIDDEN] = hoverMaterials('#ff4040');
+/** The Delete tool's red: its hover outline, and the reticle. */
+const DELETE_RED = '#ff4040';
+const [HOVER_DELETE_SEEN, HOVER_DELETE_HIDDEN] = hoverMaterials(DELETE_RED);
 
 const DITHERS = new WeakMap(); // an object's material -> its copy, dithered
 /** `material`, every other pixel left out (a checkerboard on the screen): the object half there. */
@@ -1136,7 +1332,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const rightPreview = useRef(null);
   const previews = useMemo(() => ({ left: leftPreview, right: rightPreview }), []);
   const discMesh = useRef(null);
-  const spec = placingSpec(state.tool, state.model, state.material, state.clip);
+  const spec = placingSpec(state.tool, state.model, state.material, state.clip, state.throttled);
   const placing = useRef(spec);
   placing.current = spec;
   const surfaces = () => [discMesh.current, ...[...registry.values()].map((e) => e.mesh.current), ...grainMeshes()].filter(Boolean); // (the disc first; grains and cloth too)
@@ -1155,7 +1351,101 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const aimed = useRef(null); // the object mesh the select reticle is on
   const stretcher = useMemo(() => new Stretcher(registry, holds), [registry, holds]);
   stretcher.onResize = onResize;
+  stretcher.onResizePour = onResizePour;
+  // the Delete tool on object `id`: taken away (undoably)
+  const remove = (id) => record() || setBodies((list) => list.filter((b) => b.id !== id));
   // the Color tool on object `id`: painted the colour chosen (its look's colour that one)
+  // Ctrl+C: the selected object (or, none, the one under the reticle) copied; Ctrl+X: copied and taken away; Ctrl+V: Paste
+  // taken up, to put the copy down (⌘ on a Mac). Copying keeps the tool in hand (the Copy tool takes up Paste).
+  const keys = useRef();
+  keys.current = { selected, state, bodies, remove, setClip, onSelect, immersive };
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat || e.target.closest?.('input, select, textarea')) return;
+      if (e.code !== 'KeyC' && e.code !== 'KeyX' && e.code !== 'KeyV') return;
+      const { selected, state, bodies, remove, setClip, onSelect, immersive } = keys.current;
+      if (immersive) return;
+      if (e.code === 'KeyV') {
+        e.preventDefault();
+        if (state.clip) onSelect(`${PICK_PREFIX}tool:${TOOLS.findIndex((t) => t.value === 'paste')}`); // (held back while the load's heavy: refused)
+        return;
+      }
+      let id = selected != null && (registry.has(selected) || pours.has(selected)) ? selected : null;
+      if (id == null && aimed.current) {
+        for (const [key, entry] of registry) if (entry.mesh.current === aimed.current) id = key;
+        id ??= aimed.current.userData.pourId ?? null;
+      }
+      const def = id != null && (registry.get(id)?.def ?? bodies.find((b) => b.id === id));
+      if (!def) return;
+      e.preventDefault();
+      setClip(clipOf(def), true);
+      if (e.code === 'KeyX') {
+        if (id === selected) setSelected(null);
+        remove(id);
+      }
+      playTick();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [registry]);
+  // the Transform context menu (transformMenu.js): opened for object `id` (rigid; Select taken up, it selected), its choices
+  const openTransform = (id) => {
+    if (id == null || !(registry.has(id) || pours.has(id))) return false; // (soft bodies, cloth, grains too: Gravity only, no frame)
+    if (state.tool !== 'select') onSelect(`${PICK_PREFIX}tool:${TOOLS.findIndex((t) => t.value === 'select')}`);
+    setSelected(id);
+    openTransformMenu(id);
+    return true;
+  };
+  transformActions.run = (cmd) => {
+    const id = getTransformMenu();
+    if (cmd === TRANSFORM.close || id == null) return closeTransformMenu();
+    if (cmd === TRANSFORM.gravity) {
+      // its own gravity on / off (Physics.jsx: none, it floats), undoable; the menu stays, showing it
+      record();
+      setBodies((list) => list.map((b) => (b.id !== id ? b : b.gravity === false ? (({ gravity, ...rest }) => rest)(b) : { ...b, gravity: false }))); // eslint-disable-line no-unused-vars
+      registry.get(id)?.body.current?.wakeUp();
+      return;
+    }
+    // Grab, Scale, Rotate: the frame's handles for it (Gizmo.jsx), the menu closed
+    gizmoMode.mode = { [TRANSFORM.grab]: 'grab', [TRANSFORM.scale]: 'scale', [TRANSFORM.rotate]: 'rotate' }[cmd] ?? null;
+    if (gizmoMode.mode) axisLock.axis = null; // (a transform starts on all axes)
+    closeTransformMenu();
+  };
+  // another object selected, none, or another tool: it closes
+  useEffect(() => {
+    const open = getTransformMenu();
+    if (open != null && (open !== selected || state.tool !== 'select')) closeTransformMenu();
+  }, [selected, state.tool]);
+  // the mouse's right click (not a drag: that orbits, or turns the object): the menu, for the object under it (or the one selected)
+  const rightClick = useRef();
+  rightClick.current = { open: openTransform, selected };
+  const glForMenu = useThree((s) => s.gl);
+  useEffect(() => {
+    if (immersive) return;
+    const canvas = glForMenu.domElement;
+    let down = null;
+    const onDown = (e) => {
+      if (e.button === 2) down = { x: e.clientX, y: e.clientY };
+    };
+    const onUp = (e) => {
+      if (e.button !== 2 || !down) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      if (moved > CLICK_SLOP) return;
+      const { open, selected } = rightClick.current;
+      if (open(pointed.get(e.pointerId) ?? selected)) focusMenu('transform', TRANSFORM.close);
+    };
+    const noMenu = (e) => e.preventDefault(); // (not the browser's own)
+    canvas.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointerup', onUp);
+    canvas.addEventListener('contextmenu', noMenu);
+    return () => {
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('contextmenu', noMenu);
+    };
+  }, [glForMenu, immersive, pointed]);
+
   const paint = (id) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color: state.paintColor } : b)));
   // Set Material: the object made again where it is, as it's turned, of the material chosen (or a random one):
   // its shape and size kept, its colour its new material's (a solid can become a liquid, sand or cloth, and back)
@@ -1163,6 +1453,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     const entry = registry.get(id);
     const def = entry?.def ?? bodies.find((b) => b.id === id);
     if (!def || (def.material === state.material && !def.color)) return; // (already of it)
+    if (heldBack(state.material, state.throttled)) return; // (a non-rigid one, while the load's heavy)
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     const body = entry?.body.current;
@@ -1180,12 +1471,14 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     setBodies((list) => list.map((b) => (b.id === id ? next : b)));
   };
   const [handlers, discHandlers, click] = useTools({
+    remove,
     paint,
     rematerial,
     tool: state.tool,
     model: state.model,
     material: state.material,
     allowed: state.allowed,
+    throttled: state.throttled,
     clip: state.clip,
     setClip,
     registry,
@@ -1200,11 +1493,12 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const menuPanel = useRef(null);
   const viewPanel = useRef(null);
   const toolsPanel = useRef(null);
-  const panelRefs = useMemo(() => ({ menu: menuPanel, view: viewPanel, tools: toolsPanel }), []);
-  const { options, view, tools } = panels;
+  const transformPanelRef = useRef(null);
+  const panelRefs = useMemo(() => ({ menu: menuPanel, view: viewPanel, tools: toolsPanel, transform: transformPanelRef }), []);
+  const { options, view, tools, transform } = panels;
   // the panels' templates by dock key, for the sticks, and what they've lit in each
   const menus = useRef(null);
-  menus.current = { menu: options, view, tools };
+  menus.current = { menu: options, view, tools, transform };
   const [stickFocus, setStickFocus] = useState({});
   return (
     <>
@@ -1234,7 +1528,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       )}
       <Environment reflections={state.reflections} sky={state.background !== 'solid' && !inAR} />
       <Lights shadows={state.shadows} />
-      <Physics gravity={state.gravity ? GRAVITY : NO_GRAVITY} paused={state.paused} timeStep={1 / state.physicsRate}>
+      <Physics gravity={state.gravity ? GRAVITY : NO_GRAVITY} paused={state.simPaused} timeStep={1 / state.physicsRate}>
         <WakeOnGravity gravity={state.gravity} />
         <Disc colliderRef={discCollider} meshRef={discMesh} handlers={discHandlers} />
         <CameraBounds enabled={!inSession && !state.handheld} registry={registry} disc={discCollider} />
@@ -1259,17 +1553,20 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       </Physics>
       <Particles registry={registry} />
       {state.glowLights && <GlowLights registry={registry} />}
-      <MaterialLabels registry={registry} holds={holds} pointed={pointed} viewScale={viewScale} selected={state.tool === 'select' ? selected : null} />
+      <MaterialLabels registry={registry} holds={holds} pointed={pointed} viewScale={viewScale} selected={state.tool === 'select' ? selected : null} textSize={state.textSize} />
       <AxisGizmo selected={state.tool === 'select' ? selected : null} stretcher={stretcher} viewScale={viewScale} />
       {state.tool === 'select' && selected != null && <SelectedOutline registry={registry} id={selected} bodies={bodies} />}
       {state.tool === 'select' && selected != null && !registry.has(selected) && <SelectedRim id={selected} />}
       {/* (mounted in XR too: it keeps the probes' ripples moving) */}
-      <Reticle show={!immersive && ['select', 'copy', 'delete', 'color', 'setMaterial'].includes(state.tool)} surfaces={surfaces} aimed={aimed} tint={state.tool === 'color' ? state.paintColor : null} />
+      <Reticle show={!immersive && ['select', 'copy', 'delete', 'color', 'setMaterial'].includes(state.tool)} surfaces={surfaces} aimed={aimed} tint={state.tool === 'color' ? state.paintColor : state.tool === 'delete' ? DELETE_RED : null} />
       {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
       {state.tool === 'setMaterial' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
       {state.tool === 'copy' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
       {state.tool === 'delete' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} warn />}
       {state.tool === 'color' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} color={state.paintColor} />}
+      {inSession && <ChestLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
+      {transform && !immersive && <TransformPlacement registry={registry} id={getTransformMenu()} />}
+      {transform && inSession && <TransformXRPlacement registry={registry} id={getTransformMenu()} groupRef={transformPanelRef} />}
       <GamepadControls
         enabled={!inSession && !state.handheld}
         tool={state.tool}
@@ -1286,6 +1583,11 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         onSelect={onSelect}
         onPaint={paint}
         onRematerial={rematerial}
+        onDelete={(id) => {
+          if (registry.get(id)?.def ?? bodies.find((b) => b.id === id)) remove(id);
+        }}
+        transform={transform}
+        onTransform={(id) => openTransform(id) && focusMenu('transform', TRANSFORM.close)}
         onCopy={(id) => {
           const def = registry.get(id)?.def ?? bodies.find((b) => b.id === id);
           if (def) setClip(clipOf(def));
@@ -1310,6 +1612,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         menus={menus}
         onSelect={onSelect}
         onFocus={setStickFocus}
+        onTransform={() => openTransform(selected)}
         panels={panelRefs}
         registry={registry}
         holds={holds}
@@ -1321,6 +1624,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         {immersive && !menuOverlay && <XRPanel panel={options} onSelect={onSelect} groupRef={menuPanel} focusKey={stickFocus.menu} />}
         {inSession && view && <XRPanel panel={view} onSelect={onSelect} groupRef={viewPanel} focusKey={stickFocus.view} />}
         {inSession && <XRPanel panel={tools} onSelect={onSelect} groupRef={toolsPanel} focusKey={stickFocus.tools} />}
+        {inSession && transform && <XRPanel panel={transform} onSelect={onSelect} groupRef={transformPanelRef} focusKey={stickFocus.transform} />}
       </Player>
       {inSession && hasControllers && state.controllerGuide && <ControllerGuide textSize={state.textSize} />}
       {immersive && !hasControllers && <GazeReticle />}

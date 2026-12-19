@@ -174,6 +174,11 @@ function Pour({ def, setBodies, onClick, onTake, smooth, detail, resolution, gra
       for (const b of pour.bodies) if (world.bodies.contains(b.handle)) world.removeRigidBody(b);
     };
   }, [world, rapier]); // eslint-disable-line react-hooks/exhaustive-deps
+  // its own gravity turned off or on (Transform → Gravity: `def.gravity` false: none, it floats)
+  useEffect(() => {
+    const scale = def.gravity === false ? 0 : 1 - AIR_DENSITY / material.density;
+    for (const b of pours.get(def.id)?.bodies ?? []) b.setGravityScale(scale, true);
+  }, [def.gravity]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // each frame: the grains drawn where they are (a liquid's surface round them), and those fallen off taken away
   useFrame(() => {

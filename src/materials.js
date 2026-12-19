@@ -170,7 +170,7 @@ export const AIR = materialById('air');
 export const AIR_DENSITY = AIR.density;
 /** The disc's material. */
 export const DISC_MATERIAL = materialById('concrete');
-/** The ten starting cubes', one each. */
+/** The ten starting objects', one each. */
 export const STARTING_MATERIALS = ['wood', 'steel', 'rubber', 'ice', 'glass', 'granite', 'foam', 'aluminium', 'gold', 'plastic'].map(materialById);
 /**
  * What a material is simulated as beyond a rigid body, for Physics' Allow

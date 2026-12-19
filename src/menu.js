@@ -4,8 +4,9 @@
 // dropdown opens a list of choices beneath it (a chevron on its right); a
 // slider sets a value along its track; the rest toggle when pressed.
 
+import { TRANSFORM } from './transformMenu.js';
 import { XR_RESOLUTION } from './xrResolution.js';
-import { MATERIALS, isAllowed, materialKind } from './materials.js';
+import { MATERIALS, isAllowed, materialById, materialKind } from './materials.js';
 import { SHAPES } from './shapes.js';
 import { INPUT_NAMES, controlsGuide } from './controlsGuide.js';
 import { CONTROLS } from './controls.js';
@@ -168,7 +169,8 @@ export function viewPanel(inXR) {
  */
 export function toolsPanel(state) {
   const tool = TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0];
-  const imported = (state.imported ?? []).map((m) => ({ value: m.id, label: m.label, icon: 'imported', remove: { id: `${UNIMPORT_PREFIX}${m.id}`, title: `Remove ${m.label} from the list (and the cache)` } }));
+  const imported = (state.imported ?? []).map((m) => ({ value: m.id, label: m.label, icon: m.icon ? `shape:${m.id}` : 'imported', // (its outline: see silhouette.js)
+    remove: { id: `${UNIMPORT_PREFIX}${m.id}`, title: `Remove ${m.label} from the list (and the cache)` } }));
   const lists = {
     modelPolyhedral: MODELS.filter((m) => !CURVED.includes(m.value)),
     modelCurved: MODELS.filter((m) => CURVED.includes(m.value)),
@@ -185,11 +187,14 @@ export function toolsPanel(state) {
     }),
   ];
   const material = MATERIAL_CHOICES.find((m) => m.value === state.material) ?? MATERIAL_CHOICES[0];
-  // (the kinds switched off in Physics can't be chosen)
+  // (the kinds switched off in Physics can't be chosen; nor, while the load's heavy, the non-rigid ones: reddish, `warn`)
+  const throttled = state.throttled ?? [];
+  const busy = 'Held back while the load is heavy (Physics → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
   const materialChoice = ({ material: m, ...choice }) => {
-    if (!m || isAllowed(m, state.allowed)) return choice;
-    const kind = ALLOW.find((a) => a.kind === materialKind(m));
-    return { ...choice, disabled: true, title: `Physics → ${kind.label} is off` };
+    if (!m) return choice;
+    if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Physics → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
+    if (throttled.includes(materialKind(m))) return { ...choice, disabled: true, warn: true, title: busy };
+    return choice;
   };
   // Random, then a dropdown for each kind, simplest first (the one holding the material chosen: "Kind: Material")
   const materialItems = [
@@ -197,11 +202,16 @@ export function toolsPanel(state) {
     ...MATERIAL_LISTS.map(({ id, name, icon }) => {
       const choices = MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map(materialChoice);
       const mine = choices.some((c) => c.value === material.value);
-      return { id, label: mine ? `${name}: ${material.label}` : name, icon, dropdown: dropdown(state, id, choices, material.value) };
+      // (every one held back, or the one chosen: the kind's button reddish too)
+      const warn = choices.some((c) => c.warn) && (choices.every((c) => c.warn || c.disabled) || (mine && choices.find((c) => c.value === material.value)?.warn));
+      return { id, label: mine ? `${name}: ${material.label}` : name, icon, ...(warn && { warn: true, title: busy }), dropdown: dropdown(state, id, choices, material.value) };
     }),
   ];
-  // (Paste: nothing to paste until something's copied)
-  const tools = TOOLS.map((t) => (t.value === 'paste' && !state.clip ? { ...t, disabled: true, title: 'Copy an object first' } : t));
+  // (Paste: nothing to paste until something's copied; a non-rigid one held back while the load's heavy)
+  const clipHeld = state.clip && state.clip.material !== 'random' && throttled.includes(materialKind(materialById(state.clip.material)));
+  const tools = TOOLS.map((t) =>
+    t.value !== 'paste' ? t : !state.clip ? { ...t, disabled: true, title: 'Copy an object first' } : clipHeld ? { ...t, disabled: true, warn: true, title: busy } : t,
+  );
   const items = [
     // (side by side; nothing to undo or redo: disabled)
     { id: 'undo', label: 'Undo', icon: 'undo', half: true, disabled: !state.canUndo, title: state.canUndo ? 'The scene back as it was before the last action (Ctrl+Z)' : 'Nothing to undo yet' },
@@ -313,6 +323,8 @@ export const LIQUID_DETAIL = Object.freeze({ min: 24, max: 80, step: 8, default:
 export const VOLUME = Object.freeze({ min: 0, max: 1, step: 0.1, default: 1 });
 /** Accessibility → Vibration: every buzz's strength, 0 (off) to 200% (above 100%: stronger, up to the controller's most; as in grid-game-threejs). */
 export const VIBRATION = Object.freeze({ min: 0, max: 2, step: 0.1, default: 1 });
+/** Controls → Gyro Sensitivity: how far the view turns for a turn of the controller (as archery-threejs's and earth-threejs's). */
+export const GYRO_SENSITIVITY = Object.freeze({ min: 0.25, max: 3, step: 0.25, default: 1 });
 
 /** Accessibility → Text Size: a multiplier on the panels' text and icons, 75% to 200% (as in grid-game-threejs). */
 export const TEXT_SIZE = Object.freeze({ min: 0.75, max: 2, step: 0.25, default: 1 });
@@ -368,12 +380,34 @@ function dropdown(state, id, choices, current) {
  * its open groups and the choices of its open dropdowns, each { id, parent
  * (the open group or dropdown it's in, or null), slider? }. Disabled ones are skipped.
  */
+/**
+ * The Transform context menu (transformMenu.js), for an object whose gravity's `gravity` (true: on):
+ * its close button, then Grab, Scale and Rotate (each shows the frame's handles for it), and Gravity.
+ */
+export function transformPanel({ gravity, frame = true }) {
+  // (`frame` false, not a solid: no handles to show, Gravity alone)
+  const noFrame = frame ? {} : { disabled: true, title: 'Solid objects only (a soft body, cloth, grains or a liquid has no frame)' };
+  return {
+    id: 'transform',
+    toggle: { id: TRANSFORM.close, icon: 'remove', label: 'Close' },
+    title: 'Transform',
+    open: true,
+    labels: ['Grab', 'Scale', 'Rotate', 'Gravity: On', 'Gravity: Off'], // (its width the same, On or Off)
+    items: [
+      { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...noFrame },
+      { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)', ...noFrame },
+      { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...noFrame },
+      { id: TRANSFORM.gravity, label: `Gravity: ${gravity ? 'On' : 'Off'}`, icon: gravity ? 'gravity' : 'gravityOff', title: 'Whether it falls (Off: it floats where it is put)' },
+    ],
+  };
+}
+
 export function focusables(panel) {
   const out = [{ id: panel.toggle.id, parent: null }];
   if (!panel.open) return out;
   const walk = (items, parent) => {
     for (const item of items) {
-      if (item.disabled) continue;
+      if (item.disabled || item.readout) continue;
       out.push({ id: item.id, parent, slider: item.slider });
       if (item.dropdown?.open)
         for (const option of item.dropdown.options) {
@@ -417,18 +451,13 @@ export function menuItems(state, env) {
     icon,
     group: { open: state.groups.includes(id), items: ids.map((setting) => settings[setting]) },
   });
-  // Controls: no settings, but a drawing of what the input last touched does (controlsGuide.js)
+  // Controls: the gyro's settings, then a drawing of what the input last touched does (controlsGuide.js)
   const input = env.input ?? 'mk';
-  const controlsOpen = state.groups.includes('controls');
-  const controls = {
-    id: 'controls',
-    label: `Controls: ${INPUT_NAMES[input]}`,
-    icon: 'controls',
-    group: { open: controlsOpen, items: [], guide: controlsOpen ? controlsGuide(input, CONTROLS) : null },
-  };
+  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['gyroTurning', 'gyroSensitivity', 'findGyro']);
+  if (controls.group.open) controls.group.guide = controlsGuide(input, CONTROLS);
   return [
     group('file', 'File', 'file', ['new', 'save', 'open']),
-    group('physics', 'Physics', 'physics', ['gravity', 'simulation', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset']),
+    group('physics', 'Physics', 'physics', ['load', 'gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset']),
     controls,
     group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
@@ -439,7 +468,52 @@ function settingsById(state, env) {
   const xrMissing = !env.views.some((view) => XR_VIEWS.includes(view));
   const screenStereo = SCREEN_STEREO_VIEWS.includes(state.view);
   const inXRView = XR_VIEWS.includes(state.view);
+  const gyro = env.gyro ?? {}; // { supported (WebHID), name (the connected pad, or null), status }
+  const noWebHID = "This browser can't read a gamepad's gyro (it needs WebHID: Chrome or Edge on a computer)";
+  const perf = env.perf ?? { load: 0, heavy: false, cpuMs: 0, frameMs: 0, budgetMs: 1000 / 60 };
   const items = [
+    // --- Physics: the load, a readout (perf.js): the page's work per frame against the frame's time; reddish while heavy ---
+    {
+      id: 'load',
+      label: `Load: ${percent(Math.min(perf.load, 9.99))}`,
+      icon: 'load',
+      readout: true,
+      ...(perf.heavy && { warn: true }),
+      title: `Each frame's work ${perf.cpuMs.toFixed(1)} ms of its ${perf.budgetMs.toFixed(1)} ms (${Math.round(1000 / Math.max(1, perf.frameMs))} frames a second).${
+        perf.heavy ? ' Heavy: new liquids, sand, cloth, soft bodies and gases are held back until it eases' : ' Over 70% for a second, new liquids, sand, cloth, soft bodies and gases are held back'
+      }`,
+    },
+    // --- Controls: a gamepad's gyro turns and tilts the view, beside the right stick (gyro.js; as earth-threejs) ---
+    {
+      id: 'gyroTurning',
+      label: `Gyro Turning: ${gyro.name ? (state.gyroTurning ? 'On' : 'Off') : 'No Gyro Found'}`,
+      icon: state.gyroTurning && gyro.name ? 'gyroOn' : 'gyroOff',
+      disabled: !gyro.name || inXRView,
+      title: inXRView
+        ? 'Not in XR: the headset turns you there'
+        : gyro.name
+          ? 'Turning the controller turns the view (left / right) and tilts it (up / down), as well as the right stick; the reticle aims with it'
+          : gyro.supported
+            ? 'No gyro found in a gamepad: Find Gyro Controller picks one (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)'
+            : noWebHID,
+    },
+    {
+      id: 'gyroSensitivity',
+      label: `Gyro Sensitivity: ${percent(state.gyroSensitivity)}`,
+      icon: 'gyroOn',
+      slider: { ...GYRO_SENSITIVITY, value: state.gyroSensitivity },
+      disabled: !gyro.name || inXRView,
+      title: gyro.name ? 'How far the view turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
+    },
+    {
+      id: 'findGyro',
+      label: gyro.name ? `Gyro Controller: ${gyro.name}` : gyro.status ? `Find Gyro Controller: ${gyro.status}` : 'Find Gyro Controller',
+      icon: 'gyroOn',
+      disabled: !gyro.supported || inXRView,
+      title: gyro.supported
+        ? "Browsers don't pass a gamepad's gyro on: click here and pick the controller (PlayStation 4 or 5, Switch Pro) to read it directly. Once picked, it's found again by itself"
+        : noWebHID,
+    },
     {
       id: 'stereoDepth',
       label: `3D Depth: ${percent(state.stereoDepth)}`,
@@ -502,11 +576,17 @@ function settingsById(state, env) {
     },
     { id: 'gravity', label: `Gravity: ${state.gravity ? 'On' : 'Off'}`, icon: state.gravity ? 'gravity' : 'gravityOff', title: 'Off: objects float where they are let go' },
     { id: 'simulation', label: `Simulation: ${state.paused ? 'Paused' : 'Running'}`, icon: state.paused ? 'pause' : 'play' },
+    {
+      id: 'globalAxes',
+      label: `Transform Axes: ${state.globalAxes ? 'Global' : 'Local'}`,
+      icon: state.globalAxes ? 'axesGlobal' : 'axesLocal',
+      title: 'The axes Grab, Scale and Rotate work along. Local: the object\'s own, turning with it. Global: the world\'s, fixed (Shift+A, the gamepad\'s Select)',
+    },
     ...ALLOW.map(({ id, kind, label, icon }) => {
       const on = state.allowed?.[kind] !== false;
       return { id, label: `${label}: ${on ? 'On' : 'Off'}`, icon: on ? icon : `${icon}Off`, title: ALLOW_TITLES[kind], half: true };
     }),
-    { id: 'new', label: 'New Scene', icon: 'newScene', title: 'Clear the disc: every object gone (Physics → Reset Objects brings back the ten cubes)' },
+    { id: 'new', label: 'New Scene', icon: 'newScene', title: 'Clear the disc: every object gone (Physics → Reset Objects brings back ten objects)' },
     { id: 'save', label: 'Save Scene (.glb)', icon: 'save', title: 'Download the scene as glTF, which Blender imports (File → Import → glTF 2.0)' },
     { id: 'open', label: 'Open Scene (.glb)', icon: 'open', title: 'Load a scene saved here, or one from Blender that kept its custom properties' },
     {
@@ -544,7 +624,7 @@ function settingsById(state, env) {
       slider: { ...CLOTH_DETAIL, value: state.clothDetail },
       title: "How fine a cloth's mesh is (finer folds, slower above 100%), for those made from now on",
     },
-    { id: 'reset', label: 'Reset Objects', icon: 'rotate', title: 'The ten starting cubes dropped onto the disc again; the objects made are cleared' },
+    { id: 'reset', label: 'Reset Objects', icon: 'rotate', title: 'Ten objects dropped onto the disc again, each a shape at random; the objects made are cleared' },
     {
       id: 'reflections',
       label: `Reflections: ${state.reflections ? 'On' : 'Off'}`,
@@ -660,7 +740,7 @@ function labelSets(env) {
   for (const flag of [false, true])
     for (const background of backgrounds)
       for (const view of env.views)
-        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10 }, env))) {
+        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10, gyroTurning: flag, gyroSensitivity: 1, globalAxes: flag }, env))) {
           labels.add(item.label);
           if (item.slider) sliderNames.add(splitLabel(item.label).name);
           if (item.half) halfNames.add(splitLabel(item.label).name);
@@ -682,6 +762,12 @@ function labelSets(env) {
     labels.add(`VSync: ${flag ? 'On' : 'Off'}`);
   }
   for (const name of Object.values(INPUT_NAMES)) labels.add(`Controls: ${name}`);
+  labels.add('Load: 999%');
+  // the gyro's, whatever's connected
+  labels.add('Gyro Turning: No Gyro Found');
+  labels.add(`Gyro Sensitivity: ${percent(GYRO_SENSITIVITY.max)}`);
+  labels.add('Find Gyro Controller: No Gyro in It');
+  labels.add('Gyro Controller: PS4-Style Controller');
   return { labels: [...labels], sliderNames: [...sliderNames], halfNames: [...halfNames] };
 }
 

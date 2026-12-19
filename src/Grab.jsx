@@ -7,6 +7,7 @@ import { distanceOutside as shapeDistance, restingPosition, shapeOf } from './sh
 import { aboveFloor, transformMatrix } from './Physics.jsx';
 import { grainHolds, grainMeshes, grainsNear, moveGrains, releaseGrains, takeGrains } from './grains.js';
 import { playTick } from './sound.js';
+import { setMenuFocus } from './menuFocus.js';
 import { createTouchBallMaterial } from './touchBall.js';
 
 // Touch controller grips: the objects, and the XR panels, as in grid-game-threejs.
@@ -216,6 +217,7 @@ export function useControllerGrips({
   menus,
   onSelect,
   onFocus,
+  onTransform,
 }) {
   const gl = useThree((s) => s.gl);
   // hand -> { target: 'body', id, offset, point, byRay, at } | { target: 'grains', id, offset, point } | { target: 'panel', key, offset, point, size, grow, zone }
@@ -229,6 +231,9 @@ export function useControllerGrips({
   const triggered = useRef({}); // hand -> its trigger was held last frame
   const buttons = useRef({}); // hand -> { stickPress, primary, secondary } last frame
   const menuMode = useRef({}); // hand -> its stick works the panels
+  // (a stick working a panel: the simulation paused meanwhile, App.jsx; out of XR, none)
+  useFrame(() => setMenuFocus('xr', gl.xr.isPresenting && Boolean(menuMode.current.left || menuMode.current.right)));
+  const forTransform = useRef(false); // the left stick works the panels because X opened the Transform menu (it closed: no longer)
   const pointedAt = useRef({}); // hand -> the control its ray was last on, "panel:id" (the lit one follows the ray as it moves)
   const focus = useRef({}); // hand -> { key, id }: what its stick has lit
   const steps = useRef({}); // `${hand}:${axis}` -> { dir, next }: a stick held over, stepping again
@@ -255,7 +260,7 @@ export function useControllerGrips({
     const k = o?.scale.x ?? 1; // the player's size: reaches in the world go with it
     const buzz = (hand, [strength, ms]) => pulse(controllers[hand]?.gamepad, strength, ms);
     const groupOf = (key) => panels[key]?.current ?? null;
-    const shownPanels = () => Object.keys(docks.current).filter((key) => groupOf(key) && isShown(groupOf(key)));
+    const shownPanels = () => [...Object.keys(docks.current), 'transform'].filter((key) => groupOf(key) && isShown(groupOf(key))); // (Transform: beside the object, not docked)
     const bodies = () => [...registry.values()].filter((e) => e.mesh.current);
     if (o) _originInverse.copy(o.matrixWorld).invert();
 
@@ -826,6 +831,21 @@ export function useControllerGrips({
       if (controllers[by] && !holding.current[by] && !pointing[by]) stepping[by] = at;
     }
     let stepped = false; // (a stick or B / Y moved the lit control, not the ray: that ticks)
+    const transformShown = Boolean(groupOf('transform') && isShown(groupOf('transform')) && menus?.current.transform);
+    if (forTransform.current && !transformShown) {
+      // the Transform menu closed: the left stick moves you again
+      forTransform.current = false;
+      menuMode.current.left = false;
+      focus.current.left = null;
+    }
+    // X (the left controller's), not working a panel: the Transform menu beside the selected object, its stick stepping through it
+    if (!menuMode.current.left && !pointing.left && !holding.current.left && pressedNow('left', 'primary') && onTransform?.()) {
+      menuMode.current.left = true;
+      forTransform.current = true;
+      focus.current.left = { key: 'transform', id: 'transform:close' }; // (on its close button, at the top)
+      buzz('left', PULSE.dock);
+      buttons.current.left = { ...buttons.current.left, primary: true }; // (this press isn't also the menu's)
+    }
     for (const hand of HANDS) {
       const c = controllers[hand];
       if (pressedNow(hand, 'stickPress')) {
@@ -842,7 +862,7 @@ export function useControllerGrips({
       }
       // pointed at a panel: that one; else (pressed in) the ones docked on this controller, top to bottom as they stand (none there: every one shown)
       const mine = DOCK_STACK.filter((key) => docks.current[key]?.on === hand && groupOf(key) && isShown(groupOf(key))).reverse();
-      const keys = aimed ? [aimed.key] : mine.length ? mine : shownPanels();
+      const keys = aimed ? [aimed.key] : transformShown ? ['transform'] : mine.length ? mine : shownPanels(); // (the Transform menu, open: it first)
       const list = keys.flatMap((key) => (menus?.current[key] ? focusables(menus.current[key]).map((f) => ({ ...f, key })) : []));
       if (!list.length) continue;
       // the ray moved onto another control: that one's lit, and the stick goes on from there
@@ -878,6 +898,7 @@ export function useControllerGrips({
         buzz(hand, PULSE.grab);
       }
       let lit = at;
+      if (pressedNow(hand, 'secondary') && !at.parent && at.key === 'transform') onSelect?.('transform:close'); // (B / Y at its top: the Transform menu closes)
       if (pressedNow(hand, 'secondary') && at.parent) {
         // up a level: the group or dropdown it's in closes, and is lit
         onSelect?.(at.parent);

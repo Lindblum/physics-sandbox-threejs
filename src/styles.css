@@ -15,6 +15,10 @@
   --ui-icon: calc(20px * var(--text-scale)); /* every field icon, the corner toggles' too */
   --ui-radius: 8px;
   --ui-panel-radius: 12px;
+  --ui-panel-bg: var(--panel); /* (the shared names for this project's own: plus backdrop-filter: blur(10px)) */
+  --ui-field-border: var(--border);
+  --ui-well-bg: rgba(0, 0, 0, 0.22); /* readouts, the colour picker's wells */
+  --ui-well-border: rgba(255, 255, 255, 0.16);
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -176,6 +180,15 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
 .menu-option:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.4); }
 .menu-option.selected { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.45); }
 .menu-option:disabled { opacity: 0.45; cursor: default; }
+/* held back while the load is heavy (perf.js), and Physics → Load then: reddish, the Delete tool's red */
+.menu-btn.warn,
+.menu-option.warn { background: rgba(255, 64, 64, 0.2); border-color: rgba(255, 64, 64, 0.55); }
+.menu-btn.warn:disabled,
+.menu-option.warn:disabled { opacity: 0.7; }
+.menu-btn.warn:hover:not(:disabled) { background: rgba(255, 64, 64, 0.3); border-color: rgba(255, 64, 64, 0.75); }
+/* a value to read, not a button (Physics → Load) */
+.menu-btn.menu-readout { cursor: default; background: var(--ui-well-bg, rgba(0, 0, 0, 0.22)); border-color: var(--ui-well-border, rgba(255, 255, 255, 0.16)); }
+.menu-btn.menu-readout.warn { background: rgba(255, 64, 64, 0.2); border-color: rgba(255, 64, 64, 0.55); }
 .menu-option .option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* an imported model's choice: an X at its right end, inside it, that takes it away */
 .menu-choice { position: relative; display: flex; min-width: 0; }
@@ -275,6 +288,57 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
 }
 
 /* the Tools panel, in the top-right corner (as grid-game-threejs's Control menu) */
+/* what's in hand (the tool, or the selected object's transform), at the top in the middle: a panel showing only its title,
+   as tall as the closed panels beside it */
+.active-label {
+  position: fixed;
+  z-index: 2;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.active-label { /* (the objects' labels' look: Physics.jsx's menuLabelTexture) */
+  display: flex;
+  align-items: center;
+  min-height: var(--ui-field-h);
+  padding: 0 var(--ui-pad-x);
+  box-sizing: border-box;
+  font-size: calc(14px * var(--text-scale));
+  color: var(--text);
+  background: rgba(10, 14, 28, 0.85);
+  border: 1px solid var(--ui-field-border);
+  border-radius: var(--ui-radius);
+  backdrop-filter: blur(10px);
+}
+
+/* the Transform context menu, beside the selected object (Scene.jsx sets its left and top each frame) */
+.hud-stack.hud-context { right: auto; bottom: auto; }
+/* its speech bubble's tail, pointing at the object: on the side toward it (data-tail), level with it (--tail-y).
+   Outlined on its two slanted sides (as the objects' labels' tails are); the panel's border is cut away where it joins (a notch clipped out of it),
+   the tail's last px column standing in for it, so the two read as one shape */
+.hud-context[data-tail]::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--tail-y, 50%) - 9px);
+  left: -10px;
+  width: 11px;
+  height: 18px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 18'%3E%3Cpath d='M11 0 0 9 11 18Z' fill='rgba(10,14,28,0.72)'/%3E%3Cpath d='M11 0 0 9 11 18' fill='none' stroke='rgba(255,255,255,0.14)' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat; /* (--panel, --border) */
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  clip-path: polygon(100% 0, 0 50%, 100% 100%);
+  z-index: 1; /* (over the panel, its last px column where the panel's border is cut) */
+}
+.hud-context[data-tail='right']::before { left: auto; right: -10px; transform: scaleX(-1); }
+.hud-context[data-tail='left'] > .hud {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 calc(var(--tail-y) + 9px), 1px calc(var(--tail-y) + 9px), 1px calc(var(--tail-y) - 9px), 0 calc(var(--tail-y) - 9px));
+}
+.hud-context[data-tail='right'] > .hud {
+  clip-path: polygon(0 0, 100% 0, 100% calc(var(--tail-y) - 9px), calc(100% - 1px) calc(var(--tail-y) - 9px), calc(100% - 1px) calc(var(--tail-y) + 9px), 100% calc(var(--tail-y) + 9px), 100% 100%, 0 100%);
+}
+
 .hud-stack-right {
   left: auto;
   right: max(12px, env(safe-area-inset-right));
@@ -289,22 +353,62 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
 /* (over everything while the gamepad's in use, so the arrow goes at once; the mouse moved, it's taken away: see App.jsx) */
 .cursor-hider { position: fixed; inset: 0; z-index: 1000; cursor: none; }
 
-/* a colour setting (the Color tool's, as archery-threejs's): its label, then a swatch opening the colour picker */
-.menu-btn.menu-color { cursor: default; }
+/* a colour setting (the Color tool's, as archery-threejs's): its label, then a swatch; pressed, it opens the colour picker */
 .menu-btn.menu-color.disabled { opacity: 0.45; }
-.menu-color input[type='color'] {
+.menu-swatch {
   flex: none;
   width: calc(34px * var(--text-scale));
   height: calc(20px * var(--text-scale));
-  padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.5);
   border-radius: 4px;
-  background: none;
-  cursor: pointer;
 }
-.menu-color input[type='color']::-webkit-color-swatch-wrapper { padding: 0; }
-.menu-color input[type='color']::-webkit-color-swatch { border: none; border-radius: 3px; }
-.menu-color input[type='color']:disabled { cursor: default; }
+
+/* the colour picker (ColorPicker.jsx): over everything, the rest dimmed as a menu with the focus dims it */
+.color-picker-backdrop { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.25); }
+body.menu-focus:has(.color-picker-backdrop)::after { display: none; } /* (not dimmed twice) */
+.color-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-gap);
+  width: calc(260px * var(--text-scale));
+  padding: var(--ui-panel-pad);
+  border-radius: var(--ui-panel-radius);
+  background: var(--ui-panel-bg);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  font-size: calc(14px * var(--text-scale));
+}
+.cp-square {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius);
+  background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent);
+  cursor: crosshair;
+  touch-action: none;
+}
+.cp-hue {
+  position: relative;
+  height: calc(16px * var(--text-scale));
+  border-radius: var(--ui-radius);
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  cursor: pointer;
+  touch-action: none;
+}
+.cp-knob {
+  position: absolute;
+  width: calc(14px * var(--text-scale));
+  height: calc(14px * var(--text-scale));
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cp-row { display: flex; align-items: center; gap: var(--ui-gap); }
+.cp-swatch { width: calc(34px * var(--text-scale)); height: calc(20px * var(--text-scale)); border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 4px; }
+.cp-hex { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+.cp-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--ui-gap); }
+.cp-buttons .menu-btn { justify-content: center; }
 
 /* a menu with the controls' focus (the gamepad stepping through it): the rest of the screen dimmed 25% */
 body.menu-focus::after { content: ''; position: fixed; inset: 0; z-index: 1; background: rgba(0, 0, 0, 0.25); pointer-events: none; }
