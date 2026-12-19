@@ -229,12 +229,17 @@ export class Stretcher {
     const id = this.selected;
     const entry = id != null ? this.registry.get(id) : null;
     if (this.drag || !entry || !this.usable(index)) return false;
+    // Movable: Off: locked where it is (no hold to take: it doesn't move); Scale only, not Grab or Rotate
+    const locked = entry.def.movable === false;
+    if (locked && index >= ROTATE) return false;
+    const body = entry.body.current;
+    if (locked && !body) return false;
     // (taken from whoever held it: a hand gets it back when it's let go, see end)
-    const h0 = this.holds.map.get(id);
+    const h0 = locked ? null : this.holds.map.get(id);
     if (h0) this.holds.release(id, h0.by, true);
     const returnTo = (h0?.by === 'left' || h0?.by === 'right') && h0.by !== by ? h0.by : null;
-    if (!this.holds.take(id, GIZMO)) return false;
-    const h = this.holds.map.get(id);
+    if (!locked && !this.holds.take(id, GIZMO)) return false;
+    const h = locked ? { position: new THREE.Vector3().copy(body.translation()), quaternion: new THREE.Quaternion().copy(body.rotation()) } : this.holds.map.get(id);
     if (index >= GRAB) {
       // Grab's arrowhead: moving along its axis, from where `at` is along it
       const dir = axisDir(index - GRAB, h.quaternion);

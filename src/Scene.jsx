@@ -12,7 +12,7 @@ import { Probes, useControllerGrips } from './Grab.jsx';
 import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
-import { AirDrag, BounceThreshold, Bubbles, ContactSounds, Disc, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
+import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
 import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, wireAt, wireOf } from './shapes.js';
 import { AxisGizmo, Stretcher, axisLock, gizmoMode, modeLabel } from './Gizmo.jsx';
 import { TRANSFORM, closeTransformMenu, getTransformMenu, openTransformMenu, transformActions } from './transformMenu.js';
@@ -382,6 +382,38 @@ function objectSpot(registry, id, out) {
   return reach;
 }
 
+// the windowed menu's speech bubble: its panel and tail drawn as one shape (two, side by side, left a seam where they met)
+const BUBBLE_TAIL = 10; // px the tail reaches out from the panel's side
+const BUBBLE_HALF = 9; // px: half its base
+const BUBBLE_RADIUS = 12; // px: the panel's corners (--ui-panel-radius)
+
+/**
+ * Menu `el`'s background, border and tail (side `side`, its tip `tailY` px down) as one outline: the path into
+ * --bubble-clip (the shape, for its blur) and --bubble-bg (an SVG: filled, and outlined 1 px inside), redrawn
+ * only when its size or tail change. styles.css draws them on its ::before, the panel's own left clear.
+ */
+function bubble(el, side, tailY) {
+  const { width: w, height: h } = el.getBoundingClientRect();
+  const key = `${side}:${w.toFixed(2)}:${h.toFixed(2)}:${tailY.toFixed(1)}`;
+  if (el.dataset.bubble === key) return;
+  el.dataset.bubble = key;
+  const t = BUBBLE_TAIL;
+  const r = BUBBLE_RADIUS;
+  const n = (v) => +v.toFixed(2);
+  const [x0, x1] = side === 'left' ? [t, t + w] : [0, w]; // (the panel's sides, in the ::before's box, w + t wide)
+  const tip = side === 'left' ? `V${n(tailY + BUBBLE_HALF)}L0 ${n(tailY)}L${x0} ${n(tailY - BUBBLE_HALF)}` : '';
+  const tipRight = side === 'right' ? `V${n(tailY - BUBBLE_HALF)}L${n(x1 + t)} ${n(tailY)}L${n(x1)} ${n(tailY + BUBBLE_HALF)}` : '';
+  const d =
+    `M${x0 + r} 0H${n(x1 - r)}A${r} ${r} 0 0 1 ${n(x1)} ${r}${tipRight}V${n(h - r)}A${r} ${r} 0 0 1 ${n(x1 - r)} ${n(h)}` +
+    `H${x0 + r}A${r} ${r} 0 0 1 ${x0} ${n(h - r)}${tip}V${r}A${r} ${r} 0 0 1 ${x0 + r} 0Z`;
+  const svg =
+    `<svg xmlns='http://www.w3.org/2000/svg' width='${n(w + t)}' height='${n(h)}' viewBox='0 0 ${n(w + t)} ${n(h)}' preserveAspectRatio='none'>` +
+    `<clipPath id='c'><path d='${d}'/></clipPath>` +
+    `<path d='${d}' fill='rgba(10,14,28,0.72)' stroke='rgba(255,255,255,0.14)' stroke-width='2' stroke-linejoin='round' clip-path='url(#c)'/></svg>`; // (--panel, --border: the stroke's inner half, 1 px)
+  el.style.setProperty('--bubble-clip', `path('${d}')`);
+  el.style.setProperty('--bubble-bg', `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
+}
+
 function TransformPlacement({ registry, id }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
@@ -408,8 +440,11 @@ function TransformPlacement({ registry, id }) {
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     // its speech bubble's tail (styles.css), on the side toward the object, level with it (kept off the corners)
-    el.dataset.tail = onLeft ? 'right' : 'left';
-    el.style.setProperty('--tail-y', `${THREE.MathUtils.clamp(y - top, 18, Math.max(18, h - 18))}px`);
+    const side = onLeft ? 'right' : 'left';
+    const tailY = THREE.MathUtils.clamp(y - top, 18, Math.max(18, h - 18));
+    el.dataset.tail = side;
+    el.style.setProperty('--tail-y', `${tailY}px`);
+    bubble(el, side, tailY);
     el.style.visibility = _ctxAt.z < 1 ? 'visible' : 'hidden'; // (behind the camera: hidden)
   });
   return null;
@@ -703,7 +738,9 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
     if (tool === 'select' && toolPointer(e)) {
       if (id != null) {
         e.stopPropagation(); // (not on to the disc behind it)
-        if (pours.has(id)) setSelected(id); // (grains or cloth: selected; a rigid one already was, on its press)
+        // (grains or cloth, or one not Movable, the platform: selected on the click, not a drag, which orbits; a rigid one
+        // already was, on its press)
+        if (pours.has(id) || (registry.get(id)?.def.movable === false && (e.internalPointer || (e.delta ?? 0) <= CLICK_SLOP))) setSelected(id);
       } else if (e.internalPointer || (e.delta ?? 0) <= CLICK_SLOP) setSelected(null); // (the disc: none selected)
     }
     if (!toolPointer(e) || (!e.internalPointer && (e.delta ?? 0) > CLICK_SLOP) || holds.resizing || tool === 'select') return;
@@ -776,7 +813,7 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
       if (!toolPointer(e)) return;
       e.stopPropagation();
       pointed.set(e.pointerId, id);
-      if (!e.internalPointer) cursor(tool === 'select' ? 'grab' : 'copy');
+      if (!e.internalPointer) cursor(tool !== 'select' ? 'copy' : registry.get(id)?.def.movable === false ? '' : 'grab'); // (locked: nothing to grab)
     },
     onPointerOut: (e) => {
       if (pointed.get(e.pointerId) === id) pointed.delete(e.pointerId);
@@ -1316,7 +1353,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   // (no refraction in XR: its pass draws into an empty target there, every frame)
   setLookQuality({ refraction: state.refraction && !inSession, surfaceDetail: state.surfaceDetail });
   particles.density = state.particles === 'low' ? 0.35 : 1;
-  const discCollider = useRef(null);
+  const discCollider = useRef(null); // (none now: the platform's an object; ContactSounds' old floor, left empty)
   const origin = useRef(null);
   const pointed = useMemo(() => new Map(), []);
   const viewScale = () => origin.current?.scale.x ?? 1;
@@ -1331,11 +1368,10 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const leftPreview = useRef(null);
   const rightPreview = useRef(null);
   const previews = useMemo(() => ({ left: leftPreview, right: rightPreview }), []);
-  const discMesh = useRef(null);
   const spec = placingSpec(state.tool, state.model, state.material, state.clip, state.throttled);
   const placing = useRef(spec);
   placing.current = spec;
-  const surfaces = () => [discMesh.current, ...[...registry.values()].map((e) => e.mesh.current), ...grainMeshes()].filter(Boolean); // (the disc first; grains and cloth too)
+  const surfaces = () => [...[...registry.values()].map((e) => e.mesh.current), ...grainMeshes()].filter(Boolean); // (the platform among them; grains and cloth too)
   const onPlace = (what, position, quaternion) => {
     const body = made(what, position, quaternion, state.allowed);
     record();
@@ -1348,6 +1384,10 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   useEffect(() => {
     if (selected != null && !bodies.some((b) => b.id === selected)) setSelected(null);
   }, [bodies, selected]);
+  // another object selected (or none): its axis lock back to all (R3, Tab, X / Y / Z lock one again)
+  useEffect(() => {
+    axisLock.axis = null;
+  }, [selected]);
   const aimed = useRef(null); // the object mesh the select reticle is on
   const stretcher = useMemo(() => new Stretcher(registry, holds), [registry, holds]);
   stretcher.onResize = onResize;
@@ -1396,9 +1436,30 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     openTransformMenu(id);
     return true;
   };
-  transformActions.run = (cmd) => {
-    const id = getTransformMenu();
+  transformActions.run = (cmd, forId = null) => {
+    const id = getTransformMenu() ?? forId;
+    if (cmd.startsWith(`${TRANSFORM.color}=`)) return id != null && paint(id, cmd.slice(TRANSFORM.color.length + 1)); // (its Color's picker: OK)
     if (cmd === TRANSFORM.close || id == null) return closeTransformMenu();
+    if (cmd.startsWith(`${TRANSFORM.material}=`)) {
+      // a material from its Material: it made of that, where it is (as Set Material does); the menu closed
+      const next = rematerial(id, cmd.slice(TRANSFORM.material.length + 1));
+      closeTransformMenu();
+      if (next) setSelected(next.id); // (made again, a new object: it selected, as the old one was)
+      return;
+    }
+    if (cmd === TRANSFORM.delete) {
+      closeTransformMenu();
+      setSelected(null);
+      return remove(id);
+    }
+    if (cmd === TRANSFORM.movable) {
+      // Movable: Off locks it where it is (a fixed body: nothing moves it, nor can it be picked up); undoable; the menu stays
+      record();
+      const h = holds.map.get(id);
+      if (h) holds.release(id, h.by, true);
+      setBodies((list) => list.map((b) => (b.id !== id ? b : b.movable === false ? (({ movable, ...rest }) => rest)(b) : { ...b, movable: false }))); // eslint-disable-line no-unused-vars
+      return;
+    }
     if (cmd === TRANSFORM.gravity) {
       // its own gravity on / off (Physics.jsx: none, it floats), undoable; the menu stays, showing it
       record();
@@ -1416,6 +1477,31 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     const open = getTransformMenu();
     if (open != null && (open !== selected || state.tool !== 'select')) closeTransformMenu();
   }, [selected, state.tool]);
+  // Select's left click on nothing (the sky; not a drag, which orbits): none selected (a click on the floor did that till the
+  // platform became an object, which a click selects)
+  const emptyClick = useRef();
+  emptyClick.current = () => state.tool === 'select' && setSelected(null);
+  const glForEmpty = useThree((s) => s.gl);
+  useEffect(() => {
+    if (immersive) return;
+    const canvas = glForEmpty.domElement;
+    let down = null;
+    const onDown = (e) => {
+      if (e.button === 0) down = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    };
+    const onUp = (e) => {
+      if (e.button !== 0 || !down || down.id !== e.pointerId) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      if (moved <= CLICK_SLOP && !pointed.has(e.pointerId)) emptyClick.current();
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointerup', onUp);
+    return () => {
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointerup', onUp);
+    };
+  }, [glForEmpty, immersive, pointed]);
   // the mouse's right click (not a drag: that orbits, or turns the object): the menu, for the object under it (or the one selected)
   const rightClick = useRef();
   rightClick.current = { open: openTransform, selected };
@@ -1446,14 +1532,14 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     };
   }, [glForMenu, immersive, pointed]);
 
-  const paint = (id) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color: state.paintColor } : b)));
+  const paint = (id, color = state.paintColor) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color } : b)));
   // Set Material: the object made again where it is, as it's turned, of the material chosen (or a random one):
   // its shape and size kept, its colour its new material's (a solid can become a liquid, sand or cloth, and back)
-  const rematerial = (id) => {
+  const rematerial = (id, chosen = state.material) => {
     const entry = registry.get(id);
     const def = entry?.def ?? bodies.find((b) => b.id === id);
-    if (!def || (def.material === state.material && !def.color)) return; // (already of it)
-    if (heldBack(state.material, state.throttled)) return; // (a non-rigid one, while the load's heavy)
+    if (!def || (def.material === chosen && !def.color)) return; // (already of it)
+    if (heldBack(chosen, state.throttled)) return; // (a non-rigid one, while the load's heavy)
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     const body = entry?.body.current;
@@ -1466,11 +1552,15 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     } else return;
     const shape = shapeOf(def.shape);
     aboveFloor(position, quaternion, shape.geometry, transformMatrix(def.transform)); // (a puddle made a solid again: not into the floor)
-    const next = made({ shape: def.shape, material: state.material, ...(def.transform && { transform: def.transform }) }, position, quaternion, state.allowed);
+    const next = made({ shape: def.shape, material: chosen, ...(def.transform && { transform: def.transform }) }, position, quaternion, state.allowed);
+    if (def.gravity === false) next.gravity = false; // (its own gravity, Movable and being the platform kept: only its material changes)
+    if (def.movable === false) next.movable = false;
+    if (def.platform) next.platform = true;
     record();
     setBodies((list) => list.map((b) => (b.id === id ? next : b)));
+    return next;
   };
-  const [handlers, discHandlers, click] = useTools({
+  const [handlers, , click] = useTools({
     remove,
     paint,
     rematerial,
@@ -1530,8 +1620,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       <Lights shadows={state.shadows} />
       <Physics gravity={state.gravity ? GRAVITY : NO_GRAVITY} paused={state.simPaused} timeStep={1 / state.physicsRate}>
         <WakeOnGravity gravity={state.gravity} />
-        <Disc colliderRef={discCollider} meshRef={discMesh} handlers={discHandlers} />
-        <CameraBounds enabled={!inSession && !state.handheld} registry={registry} disc={discCollider} />
+        <CameraBounds enabled={!inSession && !state.handheld} registry={registry} />
         <SandboxBodies bodies={bodies} setBodies={setBodies} registry={registry} holds={holds} handlers={handlers} />
         <AirDrag registry={registry} />
         <Bubbles registry={registry} setBodies={setBodies} />

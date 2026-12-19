@@ -9,7 +9,7 @@ export const XR_CONTROLS = {
     'xr-standard-trigger': TRIGGER,
     'xr-standard-squeeze': GRIP,
     'xr-standard-thumbstick': 'Fly (where it points)\nPointing at a menu: scroll it\nIts menu pointed at: step through\nPress: this hand\'s menus / back\nGripping: push / pull, roll',
-    'x-button': 'Selected: Transform menu\nIn menus: choose',
+    'x-button': 'Selected: Object menu\nIn menus: choose',
     'y-button': 'In menus: back a level',
   },
   right: {
@@ -27,7 +27,7 @@ export const CONTROLS = {
       left: 'Drag: pan\nClick: use the tool\nSelect: drag an object, let go moving to throw it',
       middle: 'Drag: pick up and throw (any tool)',
       wheel: 'Zoom\nHolding: nearer / further',
-      right: 'Drag: orbit\nSelect: drag an object to turn it\nClick an object: Transform menu',
+      right: 'Drag: orbit\nSelect: drag an object to turn it\nClick an object: Object menu',
     },
     keys: [
       { keys: ['1', '–', '5'], action: 'Tools, in order' },
@@ -57,7 +57,7 @@ export const CONTROLS = {
     LT: 'Selected: shrink it\nAdd Model / Paste: shrink it first',
     RT: 'Selected: grow it\nAdd Model / Paste: grow it first',
     A: 'Use Tool',
-    X: 'Selected: Transform menu (again: close)',
+    X: 'Selected: Object menu (again: close)',
     Y: 'Edit panel',
     B: 'Selected: let go of it\nAdd Model…: back to Select\nMenus: back / out',
     dpad: 'Up / down: rise, sink\nSelected: raise / lower it\nGrab / Scale / Rotate: more / less\nLeft / right: undo, redo\nMenus: step',

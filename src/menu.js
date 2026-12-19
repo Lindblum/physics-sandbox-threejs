@@ -4,7 +4,7 @@
 // dropdown opens a list of choices beneath it (a chevron on its right); a
 // slider sets a value along its track; the rest toggle when pressed.
 
-import { TRANSFORM } from './transformMenu.js';
+import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX } from './transformMenu.js';
 import { XR_RESOLUTION } from './xrResolution.js';
 import { MATERIALS, isAllowed, materialById, materialKind } from './materials.js';
 import { SHAPES } from './shapes.js';
@@ -51,7 +51,7 @@ export function parseColor(id) {
 /** The Model dropdown's built-in choices: the shapes (see shapes.js), what Add Model makes. */
 export const MODELS = Object.values(SHAPES).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` }));
 /** Model's dropdowns: the curved shapes, the rest (polyhedra), and the models imported. */
-const CURVED = ['sphere', 'cylinder', 'torus', 'hollowHemisphere'];
+const CURVED = ['sphere', 'cylinder', 'torus', 'helix', 'hollowHemisphere'];
 export const MODEL_LISTS = [
   { id: 'modelPolyhedral', name: 'Polyhedral', icon: 'shape' },
   { id: 'modelCurved', name: 'Curved', icon: 'sphere' },
@@ -167,6 +167,35 @@ export function viewPanel(inXR) {
  * (`remove`) to take it away), each reading "Name: Model" while the model chosen is one of its.
  * A choice's `remove`: { id, title }, a button at its right end.
  */
+const BUSY = 'Held back while the load is heavy (Physics → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
+
+/**
+ * Edit → Material's contents, for the Edit panel (`prefix` '') or the Object menu (its own ids, so its
+ * picks apply to the object): Random, then a dropdown for each kind, simplest first (the one holding
+ * `current`: "Kind: Material"). The kinds switched off in Physics can't be chosen; nor, while the load's
+ * heavy, the non-rigid ones (reddish, `warn`).
+ */
+export function materialList(state, current, prefix = '') {
+  const material = MATERIAL_CHOICES.find((m) => m.value === current) ?? MATERIAL_CHOICES[0];
+  const throttled = state.throttled ?? [];
+  const materialChoice = ({ material: m, ...choice }) => {
+    if (!m) return choice;
+    if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Physics → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
+    if (throttled.includes(materialKind(m))) return { ...choice, disabled: true, warn: true, title: BUSY };
+    return choice;
+  };
+  return [
+    { id: `${prefix}${MATERIAL_RANDOM}`, label: 'Random', icon: 'material', title: 'A solid or liquid at random, each time' },
+    ...MATERIAL_LISTS.map(({ id, name, icon }) => {
+      const choices = MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map(materialChoice);
+      const mine = choices.some((c) => c.value === material.value);
+      // (every one held back, or the one chosen: the kind's button reddish too)
+      const warn = choices.some((c) => c.warn) && (choices.every((c) => c.warn || c.disabled) || (mine && choices.find((c) => c.value === material.value)?.warn));
+      return { id: `${prefix}${id}`, label: mine ? `${name}: ${material.label}` : name, icon, ...(warn && { warn: true, title: BUSY }), dropdown: dropdown(state, `${prefix}${id}`, choices, material.value) };
+    }),
+  ];
+}
+
 export function toolsPanel(state) {
   const tool = TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0];
   const imported = (state.imported ?? []).map((m) => ({ value: m.id, label: m.label, icon: m.icon ? `shape:${m.id}` : 'imported', // (its outline: see silhouette.js)
@@ -187,26 +216,9 @@ export function toolsPanel(state) {
     }),
   ];
   const material = MATERIAL_CHOICES.find((m) => m.value === state.material) ?? MATERIAL_CHOICES[0];
-  // (the kinds switched off in Physics can't be chosen; nor, while the load's heavy, the non-rigid ones: reddish, `warn`)
   const throttled = state.throttled ?? [];
-  const busy = 'Held back while the load is heavy (Physics → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
-  const materialChoice = ({ material: m, ...choice }) => {
-    if (!m) return choice;
-    if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Physics → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
-    if (throttled.includes(materialKind(m))) return { ...choice, disabled: true, warn: true, title: busy };
-    return choice;
-  };
-  // Random, then a dropdown for each kind, simplest first (the one holding the material chosen: "Kind: Material")
-  const materialItems = [
-    { id: MATERIAL_RANDOM, label: 'Random', icon: 'material', title: 'A solid or liquid at random, each time' },
-    ...MATERIAL_LISTS.map(({ id, name, icon }) => {
-      const choices = MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map(materialChoice);
-      const mine = choices.some((c) => c.value === material.value);
-      // (every one held back, or the one chosen: the kind's button reddish too)
-      const warn = choices.some((c) => c.warn) && (choices.every((c) => c.warn || c.disabled) || (mine && choices.find((c) => c.value === material.value)?.warn));
-      return { id, label: mine ? `${name}: ${material.label}` : name, icon, ...(warn && { warn: true, title: busy }), dropdown: dropdown(state, id, choices, material.value) };
-    }),
-  ];
+  const busy = BUSY;
+  const materialItems = materialList(state, state.material);
   // (Paste: nothing to paste until something's copied; a non-rigid one held back while the load's heavy)
   const clipHeld = state.clip && state.clip.material !== 'random' && throttled.includes(materialKind(materialById(state.clip.material)));
   const tools = TOOLS.map((t) =>
@@ -381,23 +393,50 @@ function dropdown(state, id, choices, current) {
  * (the open group or dropdown it's in, or null), slider? }. Disabled ones are skipped.
  */
 /**
- * The Transform context menu (transformMenu.js), for an object whose gravity's `gravity` (true: on):
- * its close button, then Grab, Scale and Rotate (each shows the frame's handles for it), and Gravity.
+ * The Object menu (transformMenu.js: the Transform menu, its first name), for object `body` (its def): its close
+ * button, then Grab, Scale and Rotate (each shows the frame's handles for it; Grab and Rotate not while it isn't
+ * Movable), Movable (Off: locked where it is; solid ones only), Gravity, Color (the colour picker, for it),
+ * Material (Edit → Material's contents, picking one makes it of that) and Delete. `state`: App's, for the
+ * Material list (which kinds are allowed, held back, the open dropdowns and groups).
  */
-export function transformPanel({ gravity, frame = true }) {
-  // (`frame` false, not a solid: no handles to show, Gravity alone)
-  const noFrame = frame ? {} : { disabled: true, title: 'Solid objects only (a soft body, cloth, grains or a liquid has no frame)' };
+export function transformPanel(state, body) {
+  const gravity = body.gravity !== false;
+  const movable = body.movable !== false;
+  const solid = !materialById(body.material)?.simulation; // (a liquid, sand, cloth or soft body can't be locked)
+  const locked = movable ? {} : { disabled: true, title: 'Movable is off: it is locked where it is' };
+  const material = MATERIAL_CHOICES.find((m) => m.value === body.material) ?? MATERIAL_CHOICES[0];
+  const colorTitle = state.inXR ? 'Leave XR to choose a colour' : 'Its colour, from the colour picker';
+  const items = materialList(state, body.material, TRANSFORM_MATERIAL_PREFIX);
   return {
     id: 'transform',
     toggle: { id: TRANSFORM.close, icon: 'remove', label: 'Close' },
-    title: 'Transform',
+    title: 'Object',
     open: true,
-    labels: ['Grab', 'Scale', 'Rotate', 'Gravity: On', 'Gravity: Off'], // (its width the same, On or Off)
+    labels: [
+      'Grab', 'Scale', 'Rotate', 'Movable: On', 'Movable: Off', 'Gravity: On', 'Gravity: Off', 'Color', 'Delete', // (its width the same, whatever it shows)
+      ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`),
+      ...MATERIAL_LISTS.flatMap(({ id, name }) => [name, ...MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map((c) => `${name}: ${c.label}`)]),
+    ],
     items: [
-      { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...noFrame },
-      { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)', ...noFrame },
-      { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...noFrame },
+      { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...locked },
+      { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)' },
+      { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...locked },
+      {
+        id: TRANSFORM.movable,
+        label: `Movable: ${movable ? 'On' : 'Off'}`,
+        icon: movable ? 'movable' : 'fixed',
+        ...(solid ? { title: 'Whether it can move (Off: locked where it is, as the platform is: nothing moves it, nor can it be picked up)' } : { disabled: true, title: 'Solid objects only' }),
+      },
       { id: TRANSFORM.gravity, label: `Gravity: ${gravity ? 'On' : 'Off'}`, icon: gravity ? 'gravity' : 'gravityOff', title: 'Whether it falls (Off: it floats where it is put)' },
+      { id: TRANSFORM.color, label: 'Color', icon: 'palette', color: { value: body.color ?? materialById(body.material)?.look.color ?? '#ffffff' }, disabled: state.inXR, title: colorTitle },
+      {
+        id: TRANSFORM.material,
+        label: `Material: ${material.label}`,
+        icon: 'material',
+        group: { open: (state.groups ?? []).includes(TRANSFORM.material), items },
+        title: 'Make it of another material, where it is',
+      },
+      { id: TRANSFORM.delete, label: 'Delete', icon: 'delete', title: 'Take it out of the scene' },
     ],
   };
 }
@@ -428,7 +467,9 @@ export function settingItems(items) {
 
 /** The dropdown choice a "pick:<id>:<index>" id names, from `items`: { id, value } or null. */
 export function pickedChoice(items, pickId) {
-  const [id, index] = pickId.slice(PICK_PREFIX.length).split(':');
+  const rest = pickId.slice(PICK_PREFIX.length);
+  const id = rest.slice(0, rest.lastIndexOf(':')); // (at the last colon: an id may hold colons, the Object menu's do)
+  const index = rest.slice(rest.lastIndexOf(':') + 1);
   const option = settingItems(items).find((item) => item.id === id)?.dropdown?.options[Number(index)];
   return option && !option.disabled ? { id, value: option.value } : null;
 }

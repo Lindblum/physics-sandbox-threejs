@@ -1,7 +1,7 @@
 // Options → File: the scene saved as glTF binary (.glb), which Blender opens
 // (File → Import → glTF 2.0), and opened again from one.
 //
-// The file holds the disc and every object as it is now, in metres, Y up
+// The file holds every object (the platform among them: sandbox_platform, sandbox_movable false) as it is now, in metres, Y up
 // (Blender turns that to Z up), each object's look as a PBR material (glass,
 // water and the like see-through, refracting by their index of refraction),
 // and the sun. Each object also carries what it's made of, as glTF extras,
@@ -19,8 +19,8 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DISC, lookMaterial, makeBody, paintedLook } from './Physics.jsx';
-import { DISC_MATERIAL, MATERIALS, materialById } from './materials.js';
+import { lookMaterial, makeBody, paintedLook } from './Physics.jsx';
+import { MATERIALS, materialById } from './materials.js';
 import { SHAPES, shapeOf } from './shapes.js';
 import { fluidGrains } from './Fluids.jsx';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -41,11 +41,6 @@ export async function saveScene({ bodies, registry, gravity }) {
   scene.name = 'Physics Sandbox';
   scene.userData = { format: FORMAT, version: VERSION, gravity, units: 'metres, Y up' };
 
-  const disc = new THREE.Mesh(new THREE.BoxGeometry(DISC.half * 2, DISC.thickness, DISC.half * 2), lookMaterial(DISC_MATERIAL, { transmission: true, detail: true }));
-  disc.name = 'Disc';
-  disc.position.y = -DISC.thickness / 2;
-  disc.userData = { sandbox_fixed: true, sandbox_material: DISC_MATERIAL.id, state: 'solid' };
-  scene.add(disc);
 
   const sun = new THREE.DirectionalLight('#ffffff', 2);
   sun.name = 'Sun';
@@ -96,12 +91,14 @@ export async function saveScene({ bodies, registry, gravity }) {
       angvel: b ? vector(b.angvel()) : [0, 0, 0],
       ...(def.transform && { sandbox_transform: def.transform.map((x) => round(x, 6)) }),
       ...(def.color && { sandbox_color: def.color }),
+      ...(def.gravity === false && { sandbox_gravity: false }),
+      ...(def.movable === false && { sandbox_movable: false, sandbox_fixed: true }),
+      ...(def.platform && { sandbox_platform: true }),
     };
     scene.add(mesh);
   }
 
   const glb = await new GLTFExporter().parseAsync(scene, { binary: true });
-  disc.geometry.dispose();
   const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
   download(new Blob([glb], { type: 'model/gltf-binary' }), `physics-sandbox-${stamp}.glb`);
 }
@@ -205,6 +202,9 @@ export async function readScene(file) {
     if (Math.abs(_s.x - 1) + Math.abs(_s.y - 1) + Math.abs(_s.z - 1) > 1e-4) transform.premultiply(new THREE.Matrix3().set(_s.x, 0, 0, 0, _s.y, 0, 0, 0, _s.z));
     if (!transform.equals(new THREE.Matrix3())) motion.transform = transform.toArray();
     if (/^#[0-9a-f]{6}$/i.test(d.sandbox_color ?? '')) motion.color = d.sandbox_color.toLowerCase();
+    if (d.sandbox_gravity === false) motion.gravity = false;
+    if (d.sandbox_movable === false) motion.movable = false;
+    if (d.sandbox_platform === true) motion.platform = true;
     bodies.push(makeBody(d.sandbox_shape, d.sandbox_material, _p.toArray(), [_e.x, _e.y, _e.z], d.sandbox_start === true, motion));
   });
   if (!bodies.length) throw new Error(`${file.name} has no Physics Sandbox objects in it`);

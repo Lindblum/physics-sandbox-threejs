@@ -14,7 +14,7 @@ import {
 } from '@react-three/rapier';
 import * as THREE from 'three';
 import { AIR_DENSITY, DISC_MATERIAL, STARTING_MATERIALS, isShell, materialById } from './materials.js';
-import { CUBE_SIZE, CYLINDER, SHAPES, SPHERE_RADIUS, shapeOf, transformedShape, uniformScale } from './shapes.js';
+import { CUBE_SIZE, CYLINDER, SHAPES, SPHERE_RADIUS, metreUVs, shapeOf, transformedShape, uniformScale } from './shapes.js';
 import { pulseHand } from './grip.js';
 import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
@@ -48,14 +48,18 @@ export { CUBE_SIZE, SPHERE_RADIUS };
 // goes where the hand puts it, shoving others aside, and let go it carries on
 // at the hand's last velocity and spin, so it can be thrown (see Holds).
 
-// the floor: a square platform 2 m across, 10 cm thick (`half`: from its middle to each side); its top is the floor, y = 0.
-// (Still called the disc in the code: it was one, 1 m in radius, till December 2026.)
+// the floor: a square platform 2 m across, 10 cm thick (`half`: from its middle to each side); its top, to begin with, is
+// the floor, y = 0. (Still called the disc in the code: it was one, 1 m in radius, till December 2026.) Since December 2026
+// it's an object like the rest (`platform`: a concrete box, Movable: Off), so it can be recoloured, made of something else,
+// resized, unlocked and moved, or deleted; `floor` follows it.
 export const DISC = { half: 1, thickness: 0.1 }; // m
+/**
+ * Where the floor is now: the platform's box, as the world sees it (`on` false: there's none, deleted or fallen). Kept
+ * by SandboxBodies each frame; what keeps things out of the floor (aboveFloor, CameraBounds) goes by it.
+ */
+export const floor = { on: true, minX: -DISC.half, maxX: DISC.half, minZ: -DISC.half, maxZ: DISC.half, top: 0 };
 /** Whether world point (x, z) is over the floor. */
-export const overFloor = (x, z) => Math.abs(x) <= DISC.half && Math.abs(z) <= DISC.half;
-// m: how deep its collider goes (deeper than it looks: something pushed half into it is always pushed out the top, never the bottom).
-// Its collider is one solid box, that deep (not a triangle mesh: hollow, a soft body's points pushed through it stayed inside)
-const DISC_DEPTH = 0.6;
+export const overFloor = (x, z) => floor.on && x >= floor.minX && x <= floor.maxX && z >= floor.minZ && z <= floor.maxZ;
 const FLOOR_GRID = 0.1; // m between the lines drawn across its top
 const SPAWN_DROP = 0.1; // m: the first cubes start this far above the disc
 const SPAWN_REACH = DISC.half - 0.15; // m from the centre: where they may start
@@ -73,7 +77,7 @@ const KINEMATIC = 2; // (KinematicPositionBased)
  * Who bumps into whom: the disc, the objects (and grains), and things that
  * touch only the floor (heavy fog), which pass through the objects.
  */
-export const GROUPS = { disc: interactionGroups([0]), object: interactionGroups([1]), floorOnly: interactionGroups([2], [0]) };
+export const GROUPS = { disc: interactionGroups([0]), object: interactionGroups([1]), fixed: interactionGroups([0, 1]), floorOnly: interactionGroups([2], [0]) };
 const COMBINE = { average: CoefficientCombineRule.Average, max: CoefficientCombineRule.Max, min: CoefficientCombineRule.Min, multiply: CoefficientCombineRule.Multiply };
 
 let nextId = 1;
@@ -91,14 +95,25 @@ export function makeBody(shape, material, position, rotation = [0, Math.random()
   return { id: nextId++, shape, material, position, rotation, start, ...fluid, ...motion };
 }
 
+/** The platform (see DISC): a concrete box 2 m across and 10 cm thick, its top at y = 0, Movable: Off. */
+export function platformBody() {
+  const k = (DISC.half * 2) / CUBE_SIZE;
+  return makeBody('cube', DISC_MATERIAL.id, [0, -DISC.thickness / 2, 0], [0, 0, 0], false, {
+    transform: [k, 0, 0, 0, DISC.thickness / CUBE_SIZE, 0, 0, 0, k],
+    movable: false,
+    platform: true,
+  });
+}
+
 /** `def` as a new object (a new id, so it's made afresh where `def` says: Undo / Redo putting one back). */
 export const withNewId = (def) => ({ ...def, id: nextId++ });
 
-/** The first ten: one of each starting material, each a built-in shape at random, at random places on the disc, apart from each other. */
+/** The platform, then the first ten: one of each starting material, each a built-in shape at random, at random places on the disc, apart from each other. */
 export function startingBodies() {
   const placed = [];
+  const platform = platformBody();
   const shapes = Object.values(SHAPES).filter((s) => !s.imported); // (each a built-in shape at random, never an imported model)
-  return STARTING_MATERIALS.map((material) => {
+  return [platform, ...STARTING_MATERIALS.map((material) => {
     const shape = shapes[Math.floor(Math.random() * shapes.length)];
     let p;
     for (let tries = 0; tries < 200; tries++) {
@@ -109,7 +124,7 @@ export function startingBodies() {
     }
     placed.push(p);
     return makeBody(shape.id, material.id, p, undefined, true);
-  });
+  })];
 }
 
 /** Where a starting object that fell off comes back: somewhere on the disc, 10 cm up. */
@@ -122,9 +137,10 @@ function respawned(def) {
 /** Bodies after `made` is added: the oldest made ones go past MAX_MADE. */
 export function withMade(bodies, made) {
   const next = [...bodies, made];
-  const madeCount = next.filter((b) => !b.start).length;
+  const made_ = (b) => !b.start && !b.platform; // (the platform never goes)
+  const madeCount = next.filter(made_).length;
   if (madeCount <= MAX_MADE) return next;
-  const oldest = next.find((b) => !b.start);
+  const oldest = next.find(made_);
   return next.filter((b) => b !== oldest);
 }
 
@@ -296,7 +312,7 @@ export function lookOf(material, variant = 0) {
 
 /**
  * `material`'s look (as lookOf's, its variant `variant`) painted `color` (#rrggbb, the Color tool's): its
- * colour that one, its pattern (if it has one) and the rest kept. Made once each, kept with the looks.
+ * colour that one (and its glow's, if it glows), its pattern (if it has one) and the rest kept. Made once each, kept with the looks.
  */
 export function paintedLook(material, variant, color) {
   const key = `${material.id}:${variant}:${color}`;
@@ -308,6 +324,7 @@ export function paintedLook(material, variant, color) {
       if (maps) look.color.multiplyScalar(1 / maps.mean); // (as the table's colour: the pattern darkens on average)
       if (look.sheen) look.sheenColor.copy(look.color);
       if (look.attenuationColor && look.transmission) look.attenuationColor.set(color);
+      if (look.emissiveIntensity > 0 && look.emissive.getHex()) look.emissive.set(color); // (a glowing one glows that colour too)
     }
     LOOKS.set(key, look);
   }
@@ -342,10 +359,11 @@ export class Holds {
     return Boolean(h && (by === undefined || h.by === by));
   }
 
-  /** `by` takes object `id` (from whoever had it). Returns false if it's gone. */
+  /** `by` takes object `id` (from whoever had it). Returns false if it's gone, or not Movable. */
   take(id, by) {
-    const body = this.registry.get(id)?.body.current;
-    if (!body) return false;
+    const entry = this.registry.get(id);
+    const body = entry?.body.current;
+    if (!body || entry.def.movable === false) return false; // (Movable: Off: locked where it is)
     const t = body.translation();
     const r = body.rotation();
     body.setBodyType(KINEMATIC, true);
@@ -433,48 +451,29 @@ export function aboveFloor(position, quaternion, geometry, matrix) {
   const points = geometry.attributes.position;
   let low = Infinity;
   for (let i = 0; i < points.count; i++) low = Math.min(low, _low.fromBufferAttribute(points, i).applyMatrix4(_lowMatrix).y);
-  if (position.y + low < 0) position.y = -low;
+  if (position.y + low < floor.top) position.y = floor.top - low;
   return position;
 }
 const _dq = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
 
-/** The lines across the floor's top, every FLOOR_GRID, edge to edge (just above it, so they don't flicker into it). */
-const FLOOR_LINES = (() => {
+/**
+ * The lines across the platform's top, every FLOOR_GRID, edge to edge, in the cube's own space (its mesh resizes them
+ * with it): just above it, so they don't flicker into it.
+ */
+const PLATFORM_LINES = (() => {
   const points = [];
+  const h = CUBE_SIZE / 2;
   const n = Math.round(DISC.half / FLOOR_GRID);
-  const y = DISC.thickness / 2 + 0.0008;
+  const step = h / n;
+  const y = h + 0.0008 / (DISC.thickness / CUBE_SIZE);
   for (let i = -n; i <= n; i++) {
-    const a = i * FLOOR_GRID;
-    points.push(-DISC.half, y, a, DISC.half, y, a, a, y, -DISC.half, a, y, DISC.half);
+    const a = i * step;
+    points.push(-h, y, a, h, y, a, a, y, -h, a, y, h);
   }
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
 })();
 const FLOOR_LINE_MATERIAL = new THREE.LineBasicMaterial({ color: '#000000', transparent: true, opacity: 0.22, depthWrite: false });
-
-/**
- * The floor: a fixed square platform of concrete, its top at y = 0, lined every 10 cm. Clicks on it reach
- * `onClick` (and pointers reach `handlers`); `colliderRef` and `meshRef` get its collider and mesh. Its friction is high, so each
- * object's own decides how it slides on it.
- */
-export function Disc({ onClick, colliderRef, meshRef, handlers }) {
-  return (
-    <RigidBody type="fixed" colliders={false} position={[0, -DISC.thickness / 2, 0]}>
-      <CuboidCollider
-        ref={colliderRef}
-        args={[DISC.half, DISC_DEPTH / 2, DISC.half]}
-        position={[0, DISC.thickness / 2 - DISC_DEPTH / 2, 0]}
-        friction={1}
-        restitution={0.3}
-        collisionGroups={GROUPS.disc}
-      />
-      <mesh ref={meshRef} receiveShadow onClick={onClick} material={lookOf(DISC_MATERIAL)} {...handlers}>
-        <boxGeometry args={[DISC.half * 2, DISC.thickness, DISC.half * 2]} />
-      </mesh>
-      <lineSegments geometry={FLOOR_LINES} material={FLOOR_LINE_MATERIAL} raycast={() => null} />
-    </RigidBody>
-  );
-}
 
 /** A shape's collider(s), resized by `transform` if it has one, with `surface`'s friction, bounce and density (`ref`: the first). */
 function Colliders({ shape, transform, surface }) {
@@ -514,6 +513,9 @@ function SandboxBody({ def, registry, handlers }) {
   const material = materialById(def.material);
   const shape = shapeOf(def.shape);
   const base = useMemo(() => transformMatrix(def.transform), [def.transform]);
+  // resized flat-faced objects get their own UVs, so their texture doesn't stretch with them
+  const geometry = useMemo(() => (def.transform ? metreUVs(shape, base) : null), [shape, base, def.transform]);
+  useEffect(() => () => geometry?.dispose(), [geometry]);
   useEffect(() => {
     registry.set(def.id, { body, collider, mesh, def, material, shape, measure: measureOf(shape, def.transform), base, preview: null, jiggle: null });
     return () => {
@@ -529,11 +531,14 @@ function SandboxBody({ def, registry, handlers }) {
     restitutionCombineRule: COMBINE[material.restitutionCombine] ?? CoefficientCombineRule.Average,
     density: material.density,
     sensor: material.collides === 'none', // (a gas or plasma passes through things)
-    collisionGroups: material.collides === 'floor' ? GROUPS.floorOnly : GROUPS.object, // (heavy fog: the floor only)
+    // (heavy fog: the floor only; one that isn't Movable, the platform or another, is floor to it too)
+    collisionGroups: material.collides === 'floor' ? GROUPS.floorOnly : def.movable === false ? GROUPS.fixed : GROUPS.object,
   };
   return (
     <RigidBody
       ref={body}
+      // (Movable: Off, `def.movable` false: fixed where it is, as the platform is)
+      type={def.movable === false ? 'fixed' : 'dynamic'}
       colliders={false}
       position={def.position}
       rotation={def.rotation}
@@ -551,16 +556,37 @@ function SandboxBody({ def, registry, handlers }) {
         ref={mesh}
         matrixAutoUpdate={false}
         matrix={base}
-        geometry={shape.geometry}
+        geometry={geometry ?? shape.geometry}
         material={def.color ? paintedLook(material, def.id % VARIANTS, def.color) : lookOf(material, def.id % VARIANTS)}
         castShadow={material.look.opacity > 0.3}
         receiveShadow
         userData={{ bodyId: def.id }}
         {...handlers(def.id)}
-      />
+      >
+        {def.platform && <lineSegments geometry={PLATFORM_LINES} material={FLOOR_LINE_MATERIAL} raycast={() => null} />}
+      </mesh>
     </RigidBody>
   );
 }
+
+/** `floor` as the platform is now (the first, if pasted copies are too), as the world sees it: its box. */
+function trackFloor(registry) {
+  for (const entry of registry.values()) {
+    const b = entry.body.current;
+    if (!entry.def.platform || !b) continue;
+    const g = entry.shape.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    _floorBox.copy(g.boundingBox).applyMatrix4(_floorM.compose(_floorP.copy(b.translation()), _floorQ.copy(b.rotation()), _floorS).multiply(entry.preview ?? entry.base));
+    Object.assign(floor, { on: true, minX: _floorBox.min.x, maxX: _floorBox.max.x, minZ: _floorBox.min.z, maxZ: _floorBox.max.z, top: _floorBox.max.y });
+    return;
+  }
+  floor.on = false;
+}
+const _floorBox = new THREE.Box3();
+const _floorM = new THREE.Matrix4();
+const _floorP = new THREE.Vector3();
+const _floorQ = new THREE.Quaternion();
+const _floorS = new THREE.Vector3(1, 1, 1);
 
 // a struck object's wobble: squashed along its up and bulging round it, springing back
 const JIGGLE_RATE = 28; // rad/s
@@ -612,9 +638,10 @@ export function SandboxBodies({ bodies, setBodies, registry, holds, handlers }) 
       m.matrix.multiplyMatrices(entry.preview ?? entry.base, _jig);
       m.matrixWorldNeedsUpdate = true;
     }
+    trackFloor(registry);
     if (!fallen) return;
     for (const id of fallen) registry.delete(id); // (not again next frame, before React catches up)
-    setBodies((list) => list.flatMap((b) => (!fallen.has(b.id) ? [b] : b.start ? [respawned(b)] : [])));
+    setBodies((list) => list.flatMap((b) => (!fallen.has(b.id) ? [b] : b.start && floor.on ? [respawned(b)] : []))); // (no platform: nothing to come back onto)
   });
   // (the grains of a liquid or sand are Fluids.jsx's)
   return bodies.map((def) => !def.fluid && <SandboxBody key={def.id} def={def} registry={registry} handlers={handlers} />);
@@ -861,7 +888,7 @@ export function GlowLights({ registry }) {
       light.intensity = g ? g.material.light * (g.measure.size / CUBE_SIZE) ** 2 : 0;
       if (!g) return;
       light.position.copy(g.body.current.translation());
-      light.color.set(g.material.look.emissive ?? g.material.look.color);
+      light.color.set((g.material.look.emissive && g.def?.color) || g.material.look.emissive || g.material.look.color); // (painted: its light that colour)
     });
   });
   return Array.from({ length: LIGHTS }, (_, i) => <pointLight key={i} ref={(l) => (lights.current[i] = l)} intensity={0} distance={0} decay={2} />);
@@ -1404,6 +1431,7 @@ export function MaterialLabels({ registry, holds, pointed, viewScale, selected =
     // each: { text, at (where it is), reach (how far its top is above that) }
     const shown = ids.flatMap((id) => {
       const entry = registry.get(id);
+      if (entry?.def.platform && id !== selected) return []; // (the platform, under the mouse much of the time: labelled only selected)
       if (entry?.mesh.current) {
         // (being stretched: as it will be, by how much its volume's grown)
         const grown = entry.preview ? Math.abs(_m3a.setFromMatrix4(entry.preview).determinant() / _m3a.setFromMatrix4(entry.base).determinant()) : 1;

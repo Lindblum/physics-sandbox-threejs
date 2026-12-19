@@ -221,6 +221,23 @@ function turnHeldAbout(holds, id, by, axis, angle) {
   holds.move(id, by, h.position, axisSpace.global ? _turnQ.clone().multiply(h.quaternion) : h.quaternion.clone().multiply(_turnQ));
 }
 
+/**
+ * How far the right stick `rs` turns an object about its locked axis `axis` (its own, turned `q`, or the world's
+ * with Transform Axes Global), -1–1: as the turn the stick asks for, seen from the camera (its side facing you
+ * moved the way the stick's pushed), shares that axis; an axis pointing at you takes the stick's left / right
+ * as clockwise / anticlockwise.
+ */
+function lockedTurn(camera, axis, q, rs) {
+  const along = _lockAxis.set(0, 0, 0).setComponent(axis, 1);
+  if (!axisSpace.global) along.applyQuaternion(q);
+  const toCamera = _lockView.set(0, 0, 1).applyQuaternion(camera.quaternion);
+  const push = _lockPush.set(rs.x, -rs.y, 0).applyQuaternion(camera.quaternion); // (the stick's way, on the screen)
+  return _lockPush.crossVectors(toCamera, push).dot(along) - toCamera.dot(along) * rs.x;
+}
+const _lockAxis = new THREE.Vector3();
+const _lockView = new THREE.Vector3();
+const _lockPush = new THREE.Vector3();
+
 /** The resizing matrix (a Matrix3) `start` × `size`: all of it, or along axis `axis` alone (null: all; its own, or the world's with Transform Axes Global, for an object turned `q`). */
 function sized(start, size, axis, q) {
   if (axis == null) return start.clone().multiplyScalar(size);
@@ -579,7 +596,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
             }
             holds.move(h.id, PAD, held.position.clone().add(_move));
             if (h.axis == null) turnHeld(holds, h.id, PAD, camera, pad.rs.x * OBJECT_TURN * dt, pad.rs.y * OBJECT_TURN * dt);
-            else turnHeldAbout(holds, h.id, PAD, h.axis, (Math.abs(pad.rs.x) >= Math.abs(pad.rs.y) ? pad.rs.x : -pad.rs.y) * OBJECT_TURN * dt); // (either way the stick's pushed furthest)
+            else if (pad.rs.x || pad.rs.y) turnHeldAbout(holds, h.id, PAD, h.axis, lockedTurn(camera, h.axis, held.quaternion, pad.rs) * OBJECT_TURN * dt);
             if (mode === 'rotate' && rise) {
               if (h.axis != null) turnHeldAbout(holds, h.id, PAD, h.axis, rise * OBJECT_TURN * dt);
               else {
@@ -615,11 +632,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         playTick();
       } else if (pressedNow('A') && place?.current) {
         place.current();
-      } else if (pressedNow('A')) {
-        Object.assign(padMenu, { active: true, panel: 'tools', id: null, clicked: false });
-        if (tools && !tools.open) onSelect(TOOLS_TOGGLE);
-        else playTick();
-      }
+      } // (A on nothing does nothing: Y opens the Edit panel)
       const rise = (pad.up ? 1 : 0) - (pad.down ? 1 : 0); // (the D-pad: up / down)
       if (controls && (pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || rise)) {
         levelAxes(camera);

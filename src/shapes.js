@@ -3,7 +3,8 @@ import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // The shapes the Tools make, real size: a 10 cm cube, a 10 cm ball, a
-// cylinder 10 cm across and tall, a ring 14 cm across, a bowl (a hollow
+// cylinder 10 cm across and tall, a ring 14 cm across, a helix (a coil of three turns) 9.6 cm across
+// and 12 cm tall, a bowl (a hollow
 // hemisphere) 14 cm across, and polyhedra 15 cm
 // across their points. Each:
 //   geometry   flat-shaded (the ball smooth), its UVs in metres (each face
@@ -23,6 +24,7 @@ export const CUBE_SIZE = 0.1; // m along an edge
 export const SPHERE_RADIUS = 0.05; // m
 export const CYLINDER = { radius: 0.05, height: 0.1 }; // m
 export const TORUS = { radius: 0.05, tube: 0.02 }; // m: the ring's, and its tube's (lying flat)
+export const HELIX = { radius: 0.04, tube: 0.008, pitch: 0.035, turns: 3, pieces: 12 }; // m: a coil's radius (to its tube's middle), tube, rise a turn; its turns, and its collider's pieces a turn
 export const BOWL = { radius: 0.07, wall: 0.006, bands: 6, around: 12 }; // m: a hollow hemisphere's outside radius and wall; its collider's pieces, bands down from the rim × round it
 const POLY_RADIUS = 0.075; // m from the centre to the farthest point
 const RING_PIECES = 16; // short tubes round the ring, each convex
@@ -226,6 +228,7 @@ function polyhedron(id, label, pieces, geometry = new ConvexGeometry(pieces[0]))
     id,
     label,
     geometry,
+    planar: true, // flat faces, UVs projected per face (so a resized copy can be re-projected: metreUVs)
     pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
     hull: pieces,
     distance: (p) => planesDistance(planes, p),
@@ -348,6 +351,70 @@ function torus() {
 }
 
 /**
+ * A helix: a round tube coiled HELIX.turns times about the upright, rising HELIX.pitch a turn, its ends rounded.
+ * Centred on its box. Collides as short tubes along it, each the hull of the tube's circles at its two ends.
+ */
+function helix() {
+  const { radius: R, tube: t, pitch, turns, pieces: perTurn } = HELIX;
+  const h = pitch * turns; // (from its tube's middle at the bottom to the top)
+  const at = (u) => {
+    const a = u * turns * Math.PI * 2;
+    return v3(R * Math.cos(a), (u - 0.5) * h, R * Math.sin(a));
+  };
+  const curve = new (class extends THREE.Curve {
+    getPoint(u, out = new THREE.Vector3()) {
+      return out.copy(at(u));
+    }
+  })();
+  const length = turns * Math.hypot(2 * Math.PI * R, pitch);
+  const tube = new THREE.TubeGeometry(curve, 48 * turns, t, 16, false);
+  const cap = (u) => new THREE.SphereGeometry(t, 16, 8).translate(...at(u).toArray()); // (its ends rounded)
+  const geometry = mergeGeometries([tube, cap(0), cap(1)]);
+  // UVs in metres: along it, and round the tube
+  const uv = geometry.getAttribute('uv');
+  const tubeCount = tube.getAttribute('uv').count;
+  for (let i = 0; i < tubeCount; i++) uv.setXY(i, uv.getX(i) * length, uv.getY(i) * 2 * Math.PI * t);
+  // the collider: the tube's circles (8 round) at each piece's ends, square to the coil there
+  const circle = (u) => {
+    const c = at(u);
+    const along = curve.getTangent(u).normalize();
+    const out = v3(c.x, 0, c.z).normalize();
+    const side = new THREE.Vector3().crossVectors(along, out).normalize();
+    return Array.from({ length: 8 }, (_, i) => {
+      const b = (i / 8) * Math.PI * 2;
+      return c.clone().addScaledVector(out, t * Math.cos(b)).addScaledVector(side, t * Math.sin(b));
+    });
+  };
+  const n = perTurn * turns;
+  const hull = Array.from({ length: n }, (_, i) => [...circle(i / n), ...circle((i + 1) / n)]);
+  const volume = Math.PI * t * t * length + (4 / 3) * Math.PI * t ** 3;
+  return {
+    id: 'helix',
+    label: 'Helix',
+    geometry,
+    pieces: hull.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
+    hull,
+    distance: (p) => {
+      // from the nearest of the coil's points level with it round each turn (and its ends), less the tube
+      const a = Math.atan2(p.z, p.x);
+      let best = Infinity;
+      for (let k = -1; k <= turns; k++) {
+        const u = THREE.MathUtils.clamp((a / (Math.PI * 2) + k) / turns, 0, 1);
+        best = Math.min(best, at(u).distanceTo(p));
+      }
+      return best - t;
+    },
+    half: h / 2 + t,
+    volume,
+    radius: Math.hypot(R + t, h / 2 + t),
+    size: Math.cbrt(volume),
+    area: 2 * (R + t) * (h + 2 * t) * 0.5,
+    drag: 1,
+    icon: svg('M6 4.25c0-1 12-1 12 .5S6 7.25 6 8.75s12 1 12 2.5-12 2-12 3.5 12 1 12 2.5-12 2-12 3.5M6 4.25c0 .75 2 1.25 4 1.4M18 8.75c0 .6-1.6 1-3.5 1.2M6 12.75c0 .6 1.6 1 3.5 1.2M18 16.75c0 .6-1.6 1-3.5 1.2'),
+  };
+}
+
+/**
  * A hollow hemisphere, a bowl: open at the top, its wall BOWL.wall thick, a flat rim. Centred on its
  * box (the rim R/2 above the centre, the bottom R/2 below). Collides as pieces of its wall (bands down
  * from the rim, cut round it), each convex.
@@ -423,6 +490,7 @@ export const SHAPES = Object.fromEntries(
     sphere(),
     cylinder(),
     torus(),
+    helix(),
     bowl(),
     convex('tetrahedron', 'Tetrahedron', pointsOf(new THREE.TetrahedronGeometry(1))),
     convex('octahedron', 'Octahedron', pointsOf(new THREE.OctahedronGeometry(1))),
@@ -441,6 +509,21 @@ export const SHAPES = Object.fromEntries(
 );
 
 export const shapeOf = (id) => SHAPES[id] ?? SHAPES.cube;
+
+/**
+ * A flat-faced shape's geometry for an object resized by `matrix` (a Matrix4), its UVs projected again
+ * from the resized faces, so its texture keeps its size in metres rather than stretching with the
+ * object (the platform: a 10 cm cube made 2 m wide). Null for shapes whose UVs aren't projected.
+ */
+export function metreUVs(shape, matrix) {
+  if (!shape.planar) return null;
+  const sized = shape.geometry.clone().applyMatrix4(matrix);
+  planarUVs(sized);
+  const geometry = shape.geometry.clone();
+  geometry.setAttribute('uv', sized.getAttribute('uv'));
+  sized.dispose();
+  return geometry;
+}
 
 /** `transform`'s scale if it only scales (the same every way, not turned), else null. */
 export function uniformScale(transform) {

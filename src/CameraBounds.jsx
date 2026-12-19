@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
-import { DISC, overFloor } from './Physics.jsx';
+import { floor, overFloor } from './Physics.jsx';
 
 // The windowed camera (you) kept out of the floor and of solid objects: a ball round it, a little
 // bigger than what the near plane cuts, is pushed out of any collider it's in (the disc's, and the
@@ -22,19 +22,17 @@ const _point = new THREE.Vector3();
 const _push = new THREE.Vector3();
 const _moved = new THREE.Vector3();
 
-/** In <Physics>, windowed (`enabled`). `registry`: the objects, by id (see Physics.jsx); `disc`: the floor's first collider (a ref). */
-export function CameraBounds({ enabled, registry, disc }) {
+/** In <Physics>, windowed (`enabled`). `registry`: the objects, by id (see Physics.jsx), the platform among them (`floor`: where it is). */
+export function CameraBounds({ enabled, registry }) {
   const { world, rapier } = useRapier();
   const camera = useThree((s) => s.camera);
   const above = useRef(true); // on the floor's side of the disc (its top), not under it
 
   useEffect(() => {
     if (!enabled) return;
-    /** The rigid bodies the camera can't pass through: the disc's, and each object's that collides with everything. */
+    /** The rigid bodies the camera can't pass through: each object's (the platform's too) that collides with everything. */
     const solidBodies = () => {
       const handles = new Set();
-      const floor = disc.current?.parent?.();
-      if (floor) handles.add(floor.handle);
       for (const entry of registry.values()) {
         const body = entry.body.current;
         if (body && (entry.material.collides ?? 'all') === 'all') handles.add(body.handle);
@@ -45,9 +43,9 @@ export function CameraBounds({ enabled, registry, disc }) {
       _moved.set(0, 0, 0);
       // the floor, over the disc: never through its top from above
       const over = overFloor(position.x, position.z);
-      if (over && above.current && position.y < RADIUS) {
-        _moved.y += RADIUS - position.y;
-        position.y = RADIUS;
+      if (over && above.current && position.y < floor.top + RADIUS) {
+        _moved.y += floor.top + RADIUS - position.y;
+        position.y = floor.top + RADIUS;
       }
       // the objects (and the disc's sides and underside)
       const solid = solidBodies();
@@ -75,13 +73,13 @@ export function CameraBounds({ enabled, registry, disc }) {
         _moved.addScaledVector(_push, by);
       }
       // (which side of the floor it's on changes only round the disc's edge, where there's no floor to pass)
-      if (!overFloor(position.x, position.z)) above.current = position.y >= 0;
+      if (!overFloor(position.x, position.z)) above.current = position.y >= floor.top;
       return _moved;
     };
     return () => {
       cameraBounds.keepOut = null;
     };
-  }, [enabled, world, rapier, registry, disc]);
+  }, [enabled, world, rapier, registry]);
 
   // the rest (orbiting, panning): the camera alone moved, so it alone is kept out
   useFrame(() => {

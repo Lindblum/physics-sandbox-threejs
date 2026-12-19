@@ -8,7 +8,7 @@ import { getLastInput, subscribeLastInput, watchXRInput } from './controlsGuide.
 import { phoneARSessionInit } from './PhoneStereo.jsx';
 import { XR_RESOLUTION, setXRViewportScale } from './xrResolution.js';
 import { CardboardOverlay, canUseCardboard, enterCardboard, exitCardboard } from './Cardboard.jsx';
-import { startingBodies, withNewId } from './Physics.jsx';
+import { platformBody, startingBodies, withNewId } from './Physics.jsx';
 import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory, undo } from './history.js';
 import { openScene, saveScene } from './sceneFile.js';
 import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
@@ -17,7 +17,7 @@ import { focusMenu, gyroUse } from './Gamepad.jsx';
 import { axisSpace, modeLabel } from './Gizmo.jsx';
 import { getMenuFocus, subscribeMenuFocus } from './menuFocus.js';
 import { ColorPicker, cancelPicker, openPicker } from './ColorPicker.jsx';
-import { TRANSFORM_PREFIX, closeTransformMenu, getTransformMenu, subscribeTransformMenu, transformActions } from './transformMenu.js';
+import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX, TRANSFORM_PREFIX, closeTransformMenu, getTransformMenu, subscribeTransformMenu, transformActions } from './transformMenu.js';
 import { THROTTLED_KINDS, getPerf, setPerfVSync, setPerfWatched, startPerf, subscribePerf } from './perf.js';
 import { Stopped, rememberError, takeLastError } from './Recovery.jsx';
 import { setVibration } from './grip.js';
@@ -309,7 +309,7 @@ function useViewerState() {
   const [phoneStereo, setPhoneStereo] = useState(true); // phone XR: two lens-corrected eyes
   const [handheld, setHandheld] = useState(false); // the motion-sensor view is showing (phones without AR)
   const [paused, setPaused] = useState(false); // the simulation
-  // a menu panel with the controls' focus (Options, the Edit panel, the Transform menu) pauses it too; a soft chime each way
+  // a menu panel with the controls' focus (Options, the Edit panel, the Object menu) pauses it too; a soft chime each way
   const menuFocused = useSyncExternalStore(subscribeMenuFocus, getMenuFocus);
   const simPaused = paused || menuFocused;
   const wasPaused = useRef(simPaused);
@@ -482,12 +482,21 @@ function useViewerState() {
         setImported((list) => list.filter((m) => m.id !== id));
         setTools((t) => (t.model === id ? { ...t, model: MODELS[0].value } : t));
       },
-      toggleTools: () => setTools((t) => ({ ...t, open: !t.open })),
+      // a panel opened or closed: every group and dropdown collapsed (Set Material then opens its Material)
+      toggleTools: () => {
+        setTools((t) => ({ ...t, open: !t.open }));
+        setGroups([]);
+        setDropdowns([]);
+      },
       setBackground,
       setScreenView,
       setPhoneStereo,
       setHandheld,
       togglePause: () => setPaused((v) => !v),
+      collapseAll: () => {
+        setGroups([]);
+        setDropdowns([]);
+      },
       toggleMenu: () => {
         setMenuOpen((v) => !v);
         setGroups([]);
@@ -1269,6 +1278,7 @@ export default function App() {
   const tools = toolsPanel({ ...state, inXR });
   // Set Material just taken up: the controls' focus on the material chosen, once its list is open
   const seekMaterial = useRef(false);
+  const pickerFor = useRef(null); // the colour picker opened by the Object menu's Color: that object's id (else the Color tool's)
   useEffect(() => {
     if (!seekMaterial.current) return;
     seekMaterial.current = false;
@@ -1284,10 +1294,24 @@ export default function App() {
     const slide = parseSlide(id);
     // every button and choice clicks (as in grid-game-threejs); a slider's drag and release don't
     if (!slide && !parseSlideEnd(id) && !parseColor(id)) playTick();
-    if (id.startsWith(TRANSFORM_PREFIX)) transformActions.run?.(id); // (the Transform menu's: Scene's, which holds the selection)
+    if (transform && transform.items.find((item) => item.id === id)?.group) actions.toggleGroup(id, transform.items); // (its Material)
+    else if (transform && settingItems(transform.items).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id, transform.items);
+    else if (transform && id.startsWith(PICK_PREFIX) && pickedChoice(transform.items, id)) {
+      // a material picked in the Object menu's Material: the object made of it (Scene's)
+      const choice = pickedChoice(transform.items, id);
+      actions.closeDropdown(choice.id);
+      transformActions.run?.(`${TRANSFORM.material}=${choice.value}`);
+    } else if (id === `${TRANSFORM_MATERIAL_PREFIX}${MATERIAL_RANDOM}`) transformActions.run?.(`${TRANSFORM.material}=random`);
+    else if (id === TRANSFORM.color) {
+      // its Color: the colour picker, on its colour, painting it on OK (the menu closed meanwhile)
+      if (inXR || !transform) return;
+      pickerFor.current = transformFor;
+      openPicker(transform.items.find((item) => item.id === id).color.value);
+      closeTransformMenu();
+    } else if (id.startsWith(TRANSFORM_PREFIX)) transformActions.run?.(id); // (the Object menu's: Scene's, which holds the selection)
     else if (slide) slideTo(slide.id, slide.value);
     else if (parseColor(id)?.id === 'paintColor') actions.setPaintColor(parseColor(id).value);
-    else if (id === 'paintColor') !inXR && openPicker(state.paintColor);
+    else if (id === 'paintColor') !inXR && ((pickerFor.current = null), openPicker(state.paintColor));
     else if (parseSlideEnd(id) === 'textSize') actions.commitTextSize();
     else if (parseSlideEnd(id) === 'xrResolution') setRestartWanted(true); // (let go: the new resolution takes a new session)
     else if (id.startsWith(PICK_PREFIX)) {
@@ -1315,7 +1339,7 @@ export default function App() {
     else if (id === 'redo') redo();
     else if (id === 'new') {
       record();
-      actions.setBodies([]);
+      actions.setBodies([platformBody()]); // (empty but for the platform)
     }
     else if (id === 'save')
       saveScene({ bodies: state.bodies, registry, gravity: state.gravity }).catch((e) => {
@@ -1332,7 +1356,7 @@ export default function App() {
           if (!scene) return;
           setError(null);
           record();
-          actions.setBodies(scene.bodies);
+          actions.setBodies(scene.bodies.some((b) => b.platform) ? scene.bodies : [platformBody(), ...scene.bodies]); // (one saved before the platform was an object: given one)
           if (scene.gravity !== undefined) actions.setGravity(scene.gravity);
         },
         (e) => {
@@ -1383,7 +1407,7 @@ export default function App() {
     if (id === 'tool') {
       actions.setTool(value);
       // Color taken up, windowed: its colour picker opens
-      if (value === 'color' && !inXR) openPicker(state.paintColor);
+      if (value === 'color' && !inXR) (pickerFor.current = null), openPicker(state.paintColor);
       // Set Material taken up: the Edit panel's Material opened at the material chosen, the controls' focus on it
       if (value === 'setMaterial') {
         if (!tools.open) actions.toggleTools();
@@ -1418,7 +1442,11 @@ export default function App() {
   // the Transform context menu, open for an object (transformMenu.js)
   const transformFor = useSyncExternalStore(subscribeTransformMenu, getTransformMenu);
   const transformOf = transformFor != null ? state.bodies.find((b) => b.id === transformFor) : null;
-  const transform = transformOf ? transformPanel({ gravity: transformOf.gravity !== false }) : null;
+  // the Object menu opened: it, and every other panel, collapsed (its Material shut)
+  useEffect(() => {
+    if (transformFor != null) actions.collapseAll();
+  }, [transformFor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const transform = transformOf ? transformPanel({ ...state, inXR }, transformOf) : null;
   const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform };
   const leftPanels = [panels.options, ...(panels.view ? [panels.view] : [])];
 
@@ -1477,7 +1505,7 @@ export default function App() {
       ) : (
         <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
       )}
-      <ColorPicker onPick={(hex) => onSelect(colorId('paintColor', hex))} />
+      <ColorPicker onPick={(hex) => (pickerFor.current != null ? transformActions.run?.(`${TRANSFORM.color}=${hex}`, pickerFor.current) : onSelect(colorId('paintColor', hex)))} />
       {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} />}
       {!sessionActive && !state.handheld && <ActiveLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
     </>

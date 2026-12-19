@@ -28,6 +28,8 @@ import palette from 'lineicons/assets/svgs/regular/colour-palette-3.svg?raw';
 import plusCircle from 'lineicons/assets/svgs/regular/plus-circle.svg?raw';
 import download from 'lineicons/assets/svgs/regular/download-1.svg?raw';
 import boxClosed from 'lineicons/assets/svgs/regular/box-closed.svg?raw';
+import locked from 'lineicons/assets/svgs/regular/locked-2.svg?raw';
+import unlocked from 'lineicons/assets/svgs/regular/unlocked-2.svg?raw';
 import arrowsAll from 'lineicons/assets/svgs/regular/arrow-all-direction.svg?raw';
 import expandSquare from 'lineicons/assets/svgs/regular/expand-square-4.svg?raw';
 import xmark from 'lineicons/assets/svgs/regular/xmark.svg?raw';
@@ -275,6 +277,8 @@ const ICONS = {
   add: recolour(plusCircle),
   import: recolour(download),
   imported: recolour(boxClosed),
+  movable: recolour(unlocked), // Object → Movable: On
+  fixed: recolour(locked), // Object → Movable: Off
   remove: recolour(xmark),
   gridOn: grid,
   gridOff: struck(grid),
