@@ -1,3 +1,4 @@
+import { attachingId } from './Attach.jsx';
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Canvas } from '@react-three/fiber';
@@ -253,7 +254,7 @@ function loadXRResolution() {
   }
 }
 
-/** The Edit panel: { tool, model, material, open }, as last left (a shape saved as the tool, from before Add Model: Add Model, that shape its model). */
+/** The Edit panel: { tool, model, material, open }, as last left, but the tool: Select, always, to begin with (a shape saved as the tool, from before Add Object: that shape its model). */
 function loadTools() {
   let saved = {};
   try {
@@ -262,7 +263,7 @@ function loadTools() {
     // (the defaults)
   }
   return {
-    tool: TOOLS.some((t) => t.value === saved.tool) ? saved.tool : MODELS.some((m) => m.value === saved.tool) ? 'add' : 'select',
+    tool: 'select', // (the page always starts in Select)
     model: MODELS.some((m) => m.value === saved.model) || /^imported-/.test(saved.model ?? '') ? saved.model : MODELS.some((m) => m.value === saved.tool) ? saved.tool : MODELS[0].value,
     material: MATERIAL_CHOICES.some((m) => m.value === saved.material) ? saved.material : 'random',
     paintColor: /^#[0-9a-f]{6}$/.test(saved.paintColor ?? '') ? saved.paintColor : PAINT_COLOR,
@@ -470,7 +471,7 @@ function useViewerState() {
       },
       setTool: (tool) => setTools((t) => ({ ...t, tool })),
       setPaintColor: (paintColor) => setTools((t) => ({ ...t, paintColor })),
-      // (a model picked: Add Model, to make it)
+      // (a model picked: Add Object, to make it)
       setModel: (model) => setTools((t) => ({ ...t, model, tool: 'add' })),
       // a model imported: in the list, and chosen to make
       addImported: (model) => {
@@ -1007,19 +1008,28 @@ function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, 
  * What's in hand, at the top in the middle (as archery-threejs shows its course): the selected object's
  * transform mode (Grab, Scale, Rotate: Gizmo.jsx's, read each frame, as it isn't React state), else the tool.
  */
-function ActiveLabel({ tool }) {
+function ActiveLabel({ tool, sbs }) {
   const [mode, setMode] = useState(null);
   useEffect(() => {
     let frame;
     const tick = () => {
-      setMode(modeLabel());
+      setMode(attachingId() != null ? 'Attach' : modeLabel()); // (attach mode: Attach.jsx)
       frame = requestAnimationFrame(tick);
     };
     tick();
     return () => cancelAnimationFrame(frame);
   }, []);
+  const label = <div className="active-label">{mode ?? tool}</div>;
+  if (!sbs) return label;
+  // 3D: SBS: one in each eye, at the top of its half
   return (
-    <div className="active-label">{mode ?? tool}</div>
+    <div className={`sbs-eyes ${sbs}`}>
+      {[0, 1].map((eye) => (
+        <div key={eye} className="sbs-eye" aria-hidden={eye === 1 || undefined}>
+          {label}
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -1027,7 +1037,7 @@ function ActiveLabel({ tool }) {
  * The Transform context menu, windowed: one panel beside the selected object (Scene.jsx places it each
  * frame, `.hud-context`). Escape or a press outside it closes it.
  */
-function TransformMenu({ panel, onSelect }) {
+function TransformMenu({ panel, onSelect, sbs }) {
   useEffect(() => {
     const onDown = (e) => {
       if (!(e.target instanceof Element) || !e.target.closest('.hud-context')) closeTransformMenu();
@@ -1046,9 +1056,20 @@ function TransformMenu({ panel, onSelect }) {
       window.removeEventListener('keydown', onKey, true);
     };
   }, []);
-  return (
+  const menu = (
     <div className="hud-stack hud-context" style={{ visibility: 'hidden' }}>
       <Panel panel={panel} onSelect={onSelect} />
+    </div>
+  );
+  if (!sbs) return menu;
+  // 3D: SBS: a copy in each eye, as the other panels (Scene.jsx's TransformPlacement places each by its eye's view)
+  return (
+    <div className={`sbs-eyes ${sbs}`}>
+      {[0, 1].map((eye) => (
+        <div key={eye} className="sbs-eye" aria-hidden={eye === 1 || undefined}>
+          {menu}
+        </div>
+      ))}
     </div>
   );
 }
@@ -1446,7 +1467,9 @@ export default function App() {
   useEffect(() => {
     if (transformFor != null) actions.collapseAll();
   }, [transformFor]); // eslint-disable-line react-hooks/exhaustive-deps
-  const transform = transformOf ? transformPanel({ ...state, inXR }, transformOf) : null;
+  // (attached to another object still there: Detach enabled)
+  const attached = Boolean(transformOf?.attach?.some((h) => state.bodies.some((b) => b.id !== transformOf.id && b.attach?.some((x) => x.key === h.key))));
+  const transform = transformOf ? transformPanel({ ...state, inXR, attached }, transformOf) : null;
   const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform };
   const leftPanels = [panels.options, ...(panels.view ? [panels.view] : [])];
 
@@ -1506,8 +1529,8 @@ export default function App() {
         <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
       )}
       <ColorPicker onPick={(hex) => (pickerFor.current != null ? transformActions.run?.(`${TRANSFORM.color}=${hex}`, pickerFor.current) : onSelect(colorId('paintColor', hex)))} />
-      {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} />}
-      {!sessionActive && !state.handheld && <ActiveLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
+      {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
+      {!sessionActive && !state.handheld && <ActiveLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
     </>
   );
 }

@@ -151,6 +151,26 @@ export function clothMesh(def, detail) {
   return { points, triangles: surface.triangles, edges, rest, radius: sorted[Math.floor(sorted.length / 2)] * 0.4, volume, shape, neighbours };
 }
 
+/**
+ * Cloth's or a soft body's surface as it lies now (pour `id`): an indexed geometry of its points where they
+ * are (world), its triangles outward, or null if it isn't one. What Set Material makes its next material from.
+ */
+export function surfaceNow(id) {
+  const pour = pours.get(id);
+  if (!pour?.triangles || !pour.bodies.length) return null;
+  const pos = new Float32Array(pour.bodies.length * 3);
+  pour.bodies.forEach((b, i) => {
+    const t = b.translation();
+    pos[i * 3] = t.x;
+    pos[i * 3 + 1] = t.y;
+    pos[i * 3 + 2] = t.z;
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(pour.triangles.flat());
+  return g;
+}
+
 /** A closed mesh's volume (its triangles outward). */
 function volumeOf(points, triangles) {
   let v = 0;
@@ -357,7 +377,7 @@ export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, onT
     });
     // the threads, each as long as it was made (a film has none: it flows)
     if (!film) mesh.edges.forEach(([a, b], i) => world.createImpulseJoint(rapier.JointData.rope(mesh.rest[i], { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }), bodies[a], bodies[b], true));
-    const pour = { def, material, radius: mesh.radius, volume: mesh.volume, detail: def.clothDetail ?? detail, bodies, meshes: () => [drawn.current] };
+    const pour = { def, material, radius: mesh.radius, volume: mesh.volume, detail: def.clothDetail ?? detail, bodies, triangles: mesh.triangles, meshes: () => [drawn.current] };
     pours.set(def.id, pour);
     fluidGrains.set(def.id, {
       material,

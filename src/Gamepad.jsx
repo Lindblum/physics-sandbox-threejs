@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { attach, attachTarget, attachingId, stopAttach } from './Attach.jsx';
 import { MENU_TOGGLE, PICK_PREFIX, TOOLS_TOGGLE, focusables, slideEndId, slideId } from './menu.js';
 import { playTick } from './sound.js';
 import { takeGyro } from './gyro.js';
@@ -17,17 +18,16 @@ import { grainHolds, moveGrains, nearestGrain, pourAnchor, pours, releaseGrains,
 //   or another one, while one is selected.
 // - The D-pad's up / down: a selected object raised / lowered; nothing selected, you.
 // - Nothing selected: the left stick moves you about (level, the way you face), the right looks
-//   round (turns the view where it stands).
-// - Select's object selected: the left stick moves it (level, as you face), and held in (L3) lifts
-//   it, the stick pushed or not; the right turns it
+//   round (turns the view where it stands). Held in (L3): twice as fast (an object being moved, too).
+// - Select's object selected: the left stick moves it (level, as you face); the right turns it
 //   as the view orbits (across: about the world's up; up / down: about the screen's across),
 //   LT shrinks it and RT grows it. R3 limits that to one of its axes (the frame's: all, X, Y, Z in
 //   turn; the others greyed, see Gizmo.jsx): LT / RT then stretch it along that axis, and the right
 //   stick turns it about it. It's held while they're used, and let go still when they've
 //   rested a moment: its new size is its own then (its collider too). B lets go of the selection.
-// - Add Model (or Paste) in hand: A makes one where its wireframe is (straight ahead of the middle
+// - Add Object (or Paste) in hand: A makes one where its wireframe is (straight ahead of the middle
 //   of the screen, Scene.jsx's PadPreview).
-// - Another tool than Select (Add Model, …): B puts it down, back to Select.
+// - Another tool than Select (Add Object, …): B puts it down, back to Select.
 // - A otherwise (nothing selected, no object under the reticle, nothing to place) steps into the Edit panel (opening it): the D-pad or the left stick
 //   steps up and down through it (left / right set a slider), A presses what's lit, B goes up a
 //   level (closes the dropdown it's in), and from the top level, back out.
@@ -44,6 +44,7 @@ import { grainHolds, moveGrains, nearestGrain, pourAnchor, pours, releaseGrains,
 const DEAD_ZONE = 0.15;
 const TRIGGER_DEAD = 0.05;
 const MOVE_SPEED = 1.5; // m/s at full tilt: you
+const SPRINT = 2; // L3 held: moving this many times as fast (you, or what you're moving)
 const LOOK_RATE = 1.5; // radians per second at full tilt
 const PITCH_LIMIT = 0.05; // radians: the view looks no nearer straight up or down than this
 const OBJECT_SPEED = 0.75; // m/s at full tilt: a selected object
@@ -51,7 +52,7 @@ const OBJECT_TURN = 2.5; // radians per second at full tilt
 const GROW_RATE = 1; // per second at full pull, its size × e
 const SIZE = { min: 0.2, max: 10 }; // how much one holding shrinks or grows it
 
-/** Add Model's (and Paste's) size before it's put down: LT / RT shrink and grow its wireframe (Scene.jsx's PadPreview makes it so). */
+/** Add Object's (and Paste's) size before it's put down: LT / RT shrink and grow its wireframe (Scene.jsx's PadPreview makes it so). */
 export const placeSize = { k: 1, tool: null };
 const REST_S = 0.3; // the sticks and triggers at rest this long: let go
 const MENU_TILT = 0.6; // a stick tilted this far steps (as Grab.jsx's)...
@@ -200,7 +201,7 @@ export function turnHeld(holds, id, by, camera, yaw, pitch) {
  * The view turned where it stands: `yaw` radians to the left, `pitch` up (kept short of straight
  * up and down), the point looked at (`controls.target`) turned about the camera.
  */
-function look(camera, controls, yaw, pitch) {
+export function look(camera, controls, yaw, pitch) {
   _offset.subVectors(controls.target, camera.position);
   if (yaw) _offset.applyQuaternion(_q.setFromAxisAngle(_up, yaw));
   if (pitch) {
@@ -257,7 +258,7 @@ function levelAxes(camera) {
  * The gamepad, windowed (`enabled`). `selected` / `setSelected`: Select's object
  * (`tool` 'select' only); `registry`, `holds`: the objects; `onResize(id, transform)`
  * keeps a new size; `aimed` (a ref): the mesh under the select reticle; `place` (a ref): a function
- * making Add Model's (or Paste's) where its wireframe is, or null. `options`: Options' template. `tools`: the Edit panel's
+ * making Add Object's (or Paste's) where its wireframe is, or null. `options`: Options' template. `tools`: the Edit panel's
  * template, `onSelect(id)` its buttons.
  */
 export function GamepadControls({ enabled, tool, selected, setSelected, registry, holds, onResize, onResizePour, aimed, place, options, tools, transform, onTransform, onSelect, onPaint, onCopy, onRematerial, onDelete }) {
@@ -269,6 +270,12 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
   const sliding = useRef(null);
   const wasOpen = useRef({}); // the panels open last frame: { tools, options }
   const hadTools = useRef(false); // the Edit panel had the focus last frame
+
+  // Options open as the page starts: it has the focus (the simulation paused, the rest dimmed) until it's closed or a click is elsewhere
+  // (and on leaving XR with it open; run again, not once by a ref, as React's dev double-mount's cleanup below unfocuses)
+  useEffect(() => {
+    if (enabled && options?.open && !padMenu.active) focusMenu('options', MENU_TOGGLE);
+  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a click (or tap) in a panel gives it the controls' focus, the item clicked lit for the gamepad; one outside the panels takes it away
   useEffect(() => {
@@ -386,7 +393,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     const target = tool === 'select' && selected != null && (registry.has(selected) || pours.has(selected)) ? selected : null;
     if (hold.current && hold.current.id !== target) letGo();
 
-    // LT / RT, Add Model or Paste in hand: what it'll make shrunk or grown before it's put down (back to life size with another tool)
+    // LT / RT, Add Object or Paste in hand: what it'll make shrunk or grown before it's put down (back to life size with another tool)
     if (placeSize.tool !== tool) placeSize.k = 1;
     placeSize.tool = tool;
     if (!padMenu.active && (tool === 'add' || tool === 'paste') && (pad.lt || pad.rt))
@@ -457,10 +464,10 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       const panel = padMenu.panel === 'options' ? options : padMenu.panel === 'transform' ? transform : tools;
       const list = panel ? focusables(panel) : [];
       let i = list.findIndex((f) => f.id === padMenu.id);
-      if (i < 0) i = Math.min(1, list.length - 1); // (its first item, or its button while it's closed)
+      if (i < 0) i = 0; // (just opened: its button, top left)
       const dy = step('y', (pad.down ? 1 : pad.up ? -1 : 0) || (pad.ls.y > MENU_TILT ? 1 : pad.ls.y < -MENU_TILT ? -1 : 0));
       if (dy && list.length) {
-        const next = THREE.MathUtils.clamp(i + dy, 0, list.length - 1);
+        const next = (i + dy + list.length) % list.length; // (round from the bottom to the top, and back)
         if (next !== i) playTick();
         i = next;
       }
@@ -496,7 +503,13 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     } else if (target != null) {
       // the selected object: moved, turned, shrunk and grown
       const other = pressedNow('A') ? aimedId() : null;
-      if (pressedNow('R3')) {
+      if (attachingId() === target && (pressedNow('A') || pressedNow('B'))) {
+        // attach mode (Attach.jsx): A attaches it to the object outlined grey (none in reach: nothing); B leaves the mode
+        letGo();
+        if (pressedNow('B')) stopAttach();
+        else if (attachTarget() != null) attach.now();
+        playTick();
+      } else if (pressedNow('R3')) {
         // the frame's axis lock: all → X → Y → Z → all (what's held let go first, keeping its size so far)
         letGo();
         cycleAxisLock();
@@ -510,7 +523,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         playTick();
       } else {
         const rise = (pad.up ? 1 : 0) - (pad.down ? 1 : 0); // (the D-pad)
-        const using = pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || pad.lt || pad.rt || pad.L3 || rise;
+        const using = pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || pad.lt || pad.rt || rise;
         if (pours.has(target)) {
           // grains or cloth: a handful taken from their middle, as a mouse drag takes one, moved and turned the same way
           // (LT / RT: the whole shrunk or grown about its middle, drawn so meanwhile, made again at that size when let go)
@@ -544,8 +557,8 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
               .set(0, 0, 0)
               .addScaledVector(_right, pad.ls.x)
               .addScaledVector(_forward, -pad.ls.y)
-              .addScaledVector(_up, Math.max(-1, Math.min(1, (pad.L3 ? 1 : 0) + (mode ? 0 : rise))))
-              .multiplyScalar(OBJECT_SPEED * dt);
+              .addScaledVector(_up, mode ? 0 : rise)
+              .multiplyScalar(OBJECT_SPEED * (pad.L3 ? SPRINT : 1) * dt);
             const along = _turnAxis.set(0, 0, 0).setComponent(axisLock.axis ?? 1, 1);
             if (mode === 'grab' && rise) _move.addScaledVector(along, rise * OBJECT_SPEED * dt);
             if (mode === 'rotate' && rise) h.turn.premultiply(_turnQ.setFromAxisAngle(along, rise * OBJECT_TURN * dt));
@@ -582,13 +595,12 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
             // on the axis the lock leaves (all: Scale on every axis, Grab and Rotate along / about the world's up); else it lifts
             const mode = gizmoMode.mode;
             const lift = mode ? 0 : rise;
-            // (L3 held: lifted as well, at full speed)
             _move
               .set(0, 0, 0)
               .addScaledVector(_right, pad.ls.x)
               .addScaledVector(_forward, -pad.ls.y)
-              .addScaledVector(_up, Math.max(-1, Math.min(1, (pad.L3 ? 1 : 0) + lift)))
-              .multiplyScalar(OBJECT_SPEED * dt);
+              .addScaledVector(_up, lift)
+              .multiplyScalar(OBJECT_SPEED * (pad.L3 ? SPRINT : 1) * dt);
             if (mode === 'grab' && rise) {
               _turnAxis.set(0, 0, 0).setComponent(h.axis ?? 1, 1);
               if (h.axis != null && !axisSpace.global) _turnAxis.applyQuaternion(held.quaternion); // (locked: its own axis, or the world's; all: straight up)
@@ -641,7 +653,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
           .addScaledVector(_right, pad.ls.x)
           .addScaledVector(_forward, -pad.ls.y)
           .addScaledVector(_up, rise)
-          .multiplyScalar(MOVE_SPEED * dt);
+          .multiplyScalar(MOVE_SPEED * (pad.L3 ? SPRINT : 1) * dt);
         camera.position.add(_move);
         controls.target.add(_move);
         // (not through the floor or an object: stopped, the point looked at with it, so the view doesn't turn)

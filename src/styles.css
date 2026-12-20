@@ -103,7 +103,7 @@ button {
   padding: 6px 10px;
   cursor: pointer;
 }
-button:hover { background: rgba(255, 255, 255, 0.16); }
+button:hover { background: rgba(90, 160, 255, 0.3); }
 
 /* options: equal-width grey buttons, one per setting, "icon  Name: Value" */
 .menu-items { display: flex; flex-direction: column; gap: var(--ui-gap); }
@@ -127,7 +127,7 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
   text-align: left;
   font-size: calc(14px * var(--text-scale));
 }
-.menu-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.4); }
+.menu-btn:hover:not(:disabled) { background: rgba(90, 160, 255, 0.3); border-color: rgba(90, 160, 255, 0.7); }
 .menu-btn:disabled { opacity: 0.45; cursor: default; }
 .menu-btn .label { display: flex; flex: 1; gap: 18px; justify-content: space-between; min-width: 0; white-space: nowrap; line-height: 1.25; }
 .menu-btn .name { flex: none; }
@@ -177,8 +177,8 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
   text-align: left;
   font-size: calc(13.5px * var(--text-scale));
 }
-.menu-option:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.4); }
-.menu-option.selected { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.45); }
+.menu-option:hover:not(:disabled) { background: rgba(90, 160, 255, 0.3); border-color: rgba(90, 160, 255, 0.7); }
+.menu-option.selected { background: rgba(90, 160, 255, 0.28); border-color: rgba(90, 160, 255, 0.7); } /* (the focus ring's blue, #5aa0ff) */
 .menu-option:disabled { opacity: 0.45; cursor: default; }
 /* held back while the load is heavy (perf.js), and Physics → Load then: reddish, the Delete tool's red */
 .menu-btn.warn,
@@ -211,7 +211,7 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
   font-size: calc(12px * var(--text-scale));
 }
 /* lit by the gamepad's stepping (Gamepad.jsx), as if pointed at */
-[data-pad-focus] { background: rgba(255, 255, 255, 0.2) !important; border-color: rgba(255, 255, 255, 0.4) !important; outline: 2px solid #5aa0ff; outline-offset: -2px; }
+[data-pad-focus] { background: rgba(90, 160, 255, 0.42) !important; border-color: rgba(90, 160, 255, 0.9) !important; outline: 2px solid #5aa0ff; outline-offset: -2px; }
 .menu-remove:hover { color: var(--text); background: rgba(255, 90, 90, 0.35); border-color: rgba(255, 140, 140, 0.6); }
 .icon { display: inline-flex; flex: none; align-items: center; line-height: 0; }
 .icon svg { display: block; }

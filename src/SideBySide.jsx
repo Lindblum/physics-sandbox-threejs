@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -21,8 +21,12 @@ const _size = new THREE.Vector2();
  * `full`: full side-by-side, else half. `depth`: a share of EYE_SEPARATION.
  * `convergence`: the screen's distance, in metres.
  */
+/** The eyes' cameras while 3D: SBS draws (left, right), else null: for what's placed by an object on screen in each eye (the Object menu). */
+export const sbsEyes = { cameras: null };
+
 export function SideBySide({ full = false, depth = 1, convergence = 10 }) {
   const stereo = useMemo(() => new THREE.StereoCamera(), []);
+  useEffect(() => () => void (sbsEyes.cameras = null), []);
 
   useFrame(({ gl, scene, camera }) => {
     stereo.eyeSep = EYE_SEPARATION * depth;
@@ -31,6 +35,7 @@ export function SideBySide({ full = false, depth = 1, convergence = 10 }) {
     camera.focus = convergence; // (StereoCamera converges the eyes at the camera's focus)
     camera.updateMatrixWorld();
     stereo.update(camera);
+    sbsEyes.cameras = [stereo.cameraL, stereo.cameraR];
     camera.focus = focus;
     gl.getSize(_size);
     const half = _size.x / 2;

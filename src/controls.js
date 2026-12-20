@@ -3,7 +3,7 @@
 
 /** XR controllers: what each part does, by hand; the XR Control Guides' labels too. */
 const GRIP = 'Hold: pick up what the probe\ntouches or you point at, or a menu\nOn what the other holds: turn, resize\nBoth in mid-air: scale the scene\nTap twice: dock / undock\nTap 3 times: menus here';
-const TRIGGER = 'Point and press\nSelect: drag an object\nAdd Model: make one\nResizing: stretch along the hands\' line';
+const TRIGGER = 'Point and press\nSelect: drag an object\nAdd Object: make one\nResizing: stretch along the hands\' line';
 export const XR_CONTROLS = {
   left: {
     'xr-standard-trigger': TRIGGER,
@@ -27,7 +27,7 @@ export const CONTROLS = {
       left: 'Drag: pan\nClick: use the tool\nSelect: drag an object, let go moving to throw it',
       middle: 'Drag: pick up and throw (any tool)',
       wheel: 'Zoom\nHolding: nearer / further',
-      right: 'Drag: orbit\nSelect: drag an object to turn it\nClick an object: Object menu',
+      right: 'Drag: look around\nSelect: drag an object to turn it\nClick an object: Object menu',
     },
     keys: [
       { keys: ['1', '–', '5'], action: 'Tools, in order' },
@@ -48,18 +48,18 @@ export const CONTROLS = {
   },
   pad: {
     L: 'Move around\nSelected: move it\nMenus: step',
-    L3: 'Held, selected: lift it',
+    L3: 'Held: move 2× as fast',
     R: 'Look around\nSelected: turn it',
     R3: 'Selected: one axis (all, X, Y, Z)',
     view: 'Transform axes: local / global',
     LB: 'Tool before',
     RB: 'Tool after',
-    LT: 'Selected: shrink it\nAdd Model / Paste: shrink it first',
-    RT: 'Selected: grow it\nAdd Model / Paste: grow it first',
+    LT: 'Selected: shrink it\nAdd Object / Paste: shrink it first',
+    RT: 'Selected: grow it\nAdd Object / Paste: grow it first',
     A: 'Use Tool',
     X: 'Selected: Object menu (again: close)',
     Y: 'Edit panel',
-    B: 'Selected: let go of it\nAdd Model…: back to Select\nMenus: back / out',
+    B: 'Selected: let go of it\nAdd Object…: back to Select\nMenus: back / out',
     dpad: 'Up / down: rise, sink\nSelected: raise / lower it\nGrab / Scale / Rotate: more / less\nLeft / right: undo, redo\nMenus: step',
     start: 'Options',
   },

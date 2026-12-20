@@ -1,9 +1,12 @@
-import { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal, useFrame, useLoader, useThree } from '@react-three/fiber';
-import { OrbitControls, Outlines } from '@react-three/drei';
+import { OrbitControls } from '@react-three/drei';
 import { IfInSessionMode, XROrigin, useXR } from '@react-three/xr';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { CameraBackground, CardboardRig } from './Cardboard.jsx';
 import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
@@ -13,20 +16,22 @@ import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS } from './men
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
 import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
-import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, wireAt, wireOf } from './shapes.js';
+import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, shapedShape, wireAt, wireOf } from './shapes.js';
+import { surfaceNow } from './Cloth.jsx';
 import { AxisGizmo, Stretcher, axisLock, gizmoMode, modeLabel } from './Gizmo.jsx';
 import { TRANSFORM, closeTransformMenu, getTransformMenu, openTransformMenu, transformActions } from './transformMenu.js';
 import { materialById, materialKind, randomMaterial } from './materials.js';
 import { Fluids } from './Fluids.jsx';
 import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
-import { SideBySide } from './SideBySide.jsx';
-import { GamepadControls, focusMenu, placeSize, turnHeld } from './Gamepad.jsx';
+import { SideBySide, sbsEyes } from './SideBySide.jsx';
+import { GamepadControls, focusMenu, look, placeSize, turnHeld } from './Gamepad.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { getLastInput } from './controlsGuide.js';
 import { record } from './history.js';
 import { playTick } from './sound.js';
+import { AttachMode, Attachments, attach, attachTarget, attachingId, startAttach, stopAttach, useAttaching } from './Attach.jsx';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -154,7 +159,7 @@ function Environment({ reflections, sky }) {
     const camera = new THREE.CubeCamera(0.01, 100, target);
     camera.position.set(...PROBE.at);
     camera.updateMatrixWorld(true);
-    return { target, camera, face: 0, pmrem: null, out: null };
+    return { target, camera, face: 0, pmrem: null, out: null, ready: false, compiling: false };
   }, []);
   useEffect(
     () => () => {
@@ -179,6 +184,25 @@ function Environment({ reflections, sky }) {
     const face0 = gl.getActiveCubeFace();
     const mip0 = gl.getActiveMipmapLevel();
     const xr0 = gl.xr.enabled;
+    // the materials' shaders as the probe draws them (untoned, into its target) built first, in the background
+    // (compileAsync: the GPU's driver compiles them in parallel), not all at once in its first face's draw (seconds' freeze)
+    if (!probe.ready) {
+      if (probe.compiling) return;
+      probe.compiling = true;
+      const target0 = gl.getRenderTarget();
+      gl.setRenderTarget(probe.target, 0);
+      const done = gl.compileAsync(scene, camera.children[0]);
+      // (and the shader turning what it saw into reflections, set going now: ready by the time the sixth face is drawn;
+      // built while a render target's set, as it's used, untoned and linear, or it's another shader)
+      probe.pmrem ??= new THREE.PMREMGenerator(gl);
+      probe.pmrem.compileCubemapShader();
+      gl.setRenderTarget(target0);
+      done.then(() => {
+        probe.ready = true;
+        probe.compiling = false;
+      });
+      return;
+    }
     const { background, backgroundIntensity, backgroundBlurriness } = scene;
     // (round it, the sky and studio as reflected, not the dim stars behind)
     scene.background = base.current.texture;
@@ -214,7 +238,8 @@ function Environment({ reflections, sky }) {
         room.background = texture;
         room.backgroundIntensity = SKY_REFLECTION;
       }
-      target = pmrem.fromScene(room, 0.04);
+      // (the probe's size: the reflections' map the same size before and after the probe's, or every material's shader is built again)
+      target = pmrem.fromScene(room, 0.04, 0.1, 100, { size: PROBE.size });
       room.dispose();
       pmrem.dispose();
       texture?.dispose();
@@ -352,6 +377,9 @@ const _hand = new THREE.Vector3();
  */
 const _ctxAt = new THREE.Vector3();
 const _ctxSide = new THREE.Vector3();
+const _ctxObject = new THREE.Vector3();
+const _ctxSideAt = new THREE.Vector3();
+const _ctxView = new THREE.Matrix4();
 const _ctxEye = new THREE.Vector3();
 const _ctxScale = new THREE.Vector3();
 const _ctxUp = new THREE.Vector3(0, 1, 0);
@@ -393,7 +421,8 @@ const BUBBLE_RADIUS = 12; // px: the panel's corners (--ui-panel-radius)
  * only when its size or tail change. styles.css draws them on its ::before, the panel's own left clear.
  */
 function bubble(el, side, tailY) {
-  const { width: w, height: h } = el.getBoundingClientRect();
+  const w = el.offsetWidth; // (its own px, not as drawn: in 3D: SBS (Half) a copy's squeezed to half its width)
+  const h = el.offsetHeight;
   const key = `${side}:${w.toFixed(2)}:${h.toFixed(2)}:${tailY.toFixed(1)}`;
   if (el.dataset.bubble === key) return;
   el.dataset.bubble = key;
@@ -418,25 +447,39 @@ function TransformPlacement({ registry, id }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   useFrame(() => {
-    const el = document.querySelector('.hud-context');
-    if (!el) return;
-    const reach = objectSpot(registry, id, _ctxAt);
+    const reach = objectSpot(registry, id, _ctxObject);
     if (reach == null) return;
-    const rect = gl.domElement.getBoundingClientRect();
-    const toScreen = (v) => [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height];
     // its side: as far right on screen as it reaches
-    _ctxSide.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(reach).add(_ctxAt).project(camera);
-    _ctxAt.project(camera);
+    _ctxSideAt.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(reach).add(_ctxObject);
+    for (const el of document.querySelectorAll('.hud-context')) {
+      // 3D: SBS: a copy in each eye (App.jsx), placed by that eye's view, in its copy's own px (Half: the window's, squeezed; Full: half its width)
+      const eye = el.closest('.sbs-eye');
+      const eyes = sbsEyes.cameras;
+      if (eye && eyes) {
+        const i = [...eye.parentElement.children].indexOf(eye);
+        place(el, eyes[i] ?? eyes[0], 0, 0, eye.offsetWidth, eye.offsetHeight);
+      } else {
+        const rect = gl.domElement.getBoundingClientRect();
+        place(el, camera, rect.left, rect.top, rect.width, rect.height, window.innerWidth, window.innerHeight);
+      }
+    }
+  });
+  /** Menu `el` beside the object as `view` (a camera) shows it, in a box `width` × `height` at (`x0`, `y0`), kept within `right` × `bottom`. */
+  const place = (el, view, x0, y0, width, height, right = width, bottom = height) => {
+    _ctxView.copy(view.matrixWorld).invert().premultiply(view.projectionMatrix); // (an eye's matrixWorldInverse isn't kept up: worked out)
+    _ctxAt.copy(_ctxObject).applyMatrix4(_ctxView);
+    _ctxSide.copy(_ctxSideAt).applyMatrix4(_ctxView);
+    const toScreen = (v) => [x0 + ((v.x + 1) / 2) * width, y0 + ((1 - v.y) / 2) * height];
     const [x, y] = toScreen(_ctxAt);
     const [sideX] = toScreen(_ctxSide);
     const r = Math.abs(sideX - x);
     const w = el.offsetWidth;
     const h = el.offsetHeight;
     let left = x + r + CONTEXT_GAP_PX;
-    const onLeft = left + w > window.innerWidth - 12; // (no room on its right: on its left)
+    const onLeft = left + w > right - 12; // (no room on its right: on its left)
     if (onLeft) left = x - r - CONTEXT_GAP_PX - w;
     left = Math.max(12, left);
-    const top = THREE.MathUtils.clamp(y - h / 2, 12, Math.max(12, window.innerHeight - h - 12));
+    const top = THREE.MathUtils.clamp(y - h / 2, 12, Math.max(12, bottom - h - 12));
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     // its speech bubble's tail (styles.css), on the side toward the object, level with it (kept off the corners)
@@ -446,7 +489,7 @@ function TransformPlacement({ registry, id }) {
     el.style.setProperty('--tail-y', `${tailY}px`);
     bubble(el, side, tailY);
     el.style.visibility = _ctxAt.z < 1 ? 'visible' : 'hidden'; // (behind the camera: hidden)
-  });
+  };
   return null;
 }
 
@@ -635,7 +678,7 @@ const toolPointer = (e) => !e.internalPointer || e.pointerType === 'ray';
 const heldBack = (id, throttled = []) => id !== 'random' && throttled.includes(materialKind(materialById(id)));
 
 /**
- * What Add Model (the model chosen) or Paste would make now: { shape, material
+ * What Add Object (the model chosen) or Paste would make now: { shape, material
  * (an id, or 'random'), transform?, name? }, or null with another tool (or nothing copied),
  * or while its material's held back (`throttled`: no wireframe, nothing made).
  */
@@ -676,7 +719,7 @@ function made(spec, position, quaternion, allowed) {
  * button does the same with any tool, as a controller's grip does. Select's
  * press also selects it (`setSelected(id)`; a click on the disc, none): its
  * frame shows, to stretch it by (see Gizmo.jsx). Copy: a click on an
- * object takes it (`setClip`); Delete: takes it away. Add Model, and Paste:
+ * object takes it (`setClip`); Delete: takes it away. Add Object, and Paste:
  * a wireframe (`preview`, a ref) shows where one would go, resting on what the
  * mouse is over, and a click makes it there, of the Material chosen (or a
  * random one) or as copied; in XR the controllers place them, with their
@@ -767,6 +810,12 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
   const cursor = (value) => (document.body.style.cursor = value);
   const handlers = (id) => ({
     onPointerDown: (e) => {
+      // attach mode: a click on B attaches the selected object to it (Attach.jsx)
+      if (tool === 'select' && (e.button ?? 0) === 0 && attachingId() != null && id === attachTarget()) {
+        e.stopPropagation();
+        if (attach.now()) playTick();
+        return;
+      }
       // Select's left button (right: turns it), a controller's trigger, or with any tool the middle button (the mouse's grip)
       const button = e.button ?? 0;
       const turn = tool === 'select' && button === 2 && !e.internalPointer;
@@ -826,14 +875,16 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
 }
 
 const _one = new THREE.Vector3(1, 1, 1);
-// an unplaced model's wireframe: grey dashed lines (dashes in the shape's own metres, so they scale with it; wireAt measures them)
-const WIRE_MATERIAL = new THREE.LineDashedMaterial({ color: '#5c5c5c', dashSize: 0.012, gapSize: 0.008, depthWrite: false });
+// an unplaced model's wireframe: grey, its near side solid, its far side dashed (dashes in the shape's own metres, so they
+// scale with it; wireAt measures them)
+const WIRE_COLOR = '#5c5c5c';
+const WIRE_DASH = { dash: 0.012, gap: 0.008 };
 const _inverse = new THREE.Matrix4();
 
 const _padRay = new THREE.Raycaster();
 const _centre = new THREE.Vector2(0, 0);
 /**
- * Add Model's and Paste's wireframe for the gamepad, windowed (`enabled`), while it was the input last
+ * Add Object's and Paste's wireframe for the gamepad, windowed (`enabled`), while it was the input last
  * touched: resting on the first surface straight ahead of the middle of the screen (as the select
  * reticle), in `previewRef`. `placeRef.current` is set to a function that makes it there (A's), or null.
  */
@@ -870,32 +921,43 @@ function PadPreview({ enabled, spec: given, surfaces, previewRef, placeRef, onPl
 }
 
 /**
- * A wireframe of what `spec` would make (grey, dashed): its outline as seen from the eye, and its edges
- * of 120° or sharper on the near side (see wireAt), placed (its matrix) by whoever shows it.
+ * A wireframe of what `spec` would make (grey): its outline as seen from the eye and its edges of 121° or
+ * sharper, solid on the near side, dashed on the far side (see wireAt), placed (its matrix) by whoever shows it.
  */
 function Preview({ spec, previewRef }) {
-  const geometry = useMemo(() => new THREE.BufferGeometry(), []);
-  useEffect(() => () => geometry.dispose(), [geometry]);
+  const near = useMemo(() => new THREE.BufferGeometry(), []);
+  const far = useMemo(() => new THREE.BufferGeometry(), []);
+  const lines = useMemo(() => ({ near: wideLines(WIRE_COLOR), far: wideLines(WIRE_COLOR, true) }), []);
+  useEffect(
+    () => () => {
+      near.dispose();
+      far.dispose();
+      lines.near.dispose();
+      lines.far.dispose();
+    },
+    [near, far, lines],
+  );
+  const size = useThree((s) => s.size);
   const shape = spec?.shape ?? 'cube';
   useFrame(({ camera }) => {
-    const line = previewRef.current;
-    if (!line?.visible) return;
+    const group = previewRef.current;
+    if (!group?.visible) return;
     // the eye, in the shape's own frame (where it's put, turned and resized)
-    line.updateWorldMatrix(true, false);
-    wireAt(geometry, shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(line.matrixWorld).invert()));
+    group.updateWorldMatrix(true, false);
+    camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(group.matrixWorld).invert());
+    wireAt(near, shape, _eye);
+    wireAt(far, shape, _eye, 'only');
+    lines.near.update(near, _identity, size);
+    lines.far.update(far, _identity, size);
   });
   return (
-    <lineSegments
-      ref={previewRef}
-      geometry={geometry}
-      material={WIRE_MATERIAL}
-      matrixAutoUpdate={false}
-      visible={false}
-      renderOrder={5}
-      raycast={() => null}
-    />
+    <group ref={previewRef} matrixAutoUpdate={false} visible={false}>
+      <primitive object={lines.near.line} visible />
+      <primitive object={lines.far.line} visible />
+    </group>
   );
 }
+const _identity = new THREE.Matrix4();
 
 /** The object a mesh draws: { id, entry } for a rigid one (`registry`'s), { id, pour } for grains or cloth (pours'), else null. */
 function objectOf(mesh, registry) {
@@ -907,33 +969,23 @@ function objectOf(mesh, registry) {
 
 /**
  * Select's, Delete's and Color's object under the reticle (`aimed`, a mesh), not selected nor held: outlined.
- * A rigid one: its outline and every edge of 120° or sharper, solid where they can be seen, dashed where a
- * surface hides them (its own far side, most often). Grains or cloth (bending, so no edges to draw): a line
- * round them (each of their meshes drawn again a little fatter, from behind). Select's grey, to show it can
+ * A rigid one: its outline and its near side's edges of 121° or sharper (wireAt), where they can be seen. Grains or cloth (bending, so no edges to draw): a line
+ * round them (each of their meshes drawn again a little fatter, from behind). Select's blue, to show it can
  * be selected; Delete's red (`warn`), the object dithered half away (every other pixel, a checkerboard), to
- * show it would go; Color's in its colour (`color`).
+ * show it would go; Color's in its colour (`color`). Like every outline: OUTLINE.px wide, nothing of the far side.
  */
-function HoverOutline({ registry, aimed, selected, holds, warn = false, color = null }) {
+function HoverOutline({ registry, aimed, selected, holds, warn = false, color = null, platform = true }) {
   const geometry = useMemo(() => new THREE.BufferGeometry(), []);
-  const [seen, hidden] = useMemo(() => {
-    const line = (material) => {
-      const l = new THREE.LineSegments(geometry, material);
-      l.matrixAutoUpdate = false;
-      l.visible = false;
-      l.renderOrder = 5;
-      l.frustumCulled = false;
-      l.raycast = () => null;
-      return l;
-    };
-    if (color) return hoverMaterials(color).map(line); // (the Color tool's: its own pair, recoloured as it changes)
-    return warn ? [line(HOVER_DELETE_SEEN), line(HOVER_DELETE_HIDDEN)] : [line(HOVER_SEEN), line(HOVER_HIDDEN)];
-  }, [geometry, warn, Boolean(color)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const size = useThree((s) => s.size);
+  const hue = color ?? (warn ? DELETE_RED : OUTLINE_BLUE);
+  const fat = useMemo(() => wideLines(hue), [warn, Boolean(color)]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => fat.dispose(), [fat]);
   // grains' and cloth's: one fattened copy per mesh, in this outline's colour
-  const rim = useMemo(() => rimMaterial(color ?? (warn ? HOVER_DELETE_SEEN.color : HOVER_SEEN.color)), [warn, Boolean(color)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rim = useMemo(() => rimMaterial(hue), [warn, Boolean(color)]); // eslint-disable-line react-hooks/exhaustive-deps
   const rims = useRef(new Map()); // a mesh -> its copy
   useEffect(() => {
-    if (color) for (const m of [seen.material, hidden.material, rim]) m.color.set(color);
-  }, [color, seen, hidden, rim]);
+    if (color) for (const m of [fat.line.material, rim]) m.color.set(color);
+  }, [color, fat, rim]);
   const dithered = useRef(new Map()); // a mesh Delete dithers -> its own material
   const undither = (keep = new Set()) => {
     for (const [mesh, material] of dithered.current) {
@@ -957,10 +1009,10 @@ function HoverOutline({ registry, aimed, selected, holds, warn = false, color = 
   useFrame(({ camera }) => {
     const mesh = aimed.current;
     const object = objectOf(mesh, registry);
-    const on = Boolean(object) && object.id !== selected && !holds.isHeld(object.id);
+    const on = Boolean(object) && object.id !== selected && !holds.isHeld(object.id) && (platform || !object.entry?.def.platform);
     // what's drawn of it: a rigid one's mesh, or every mesh of its grains (their surface and the droplets)
     const meshes = new Set(on ? (object.entry ? [mesh] : object.pour.meshes().filter(Boolean)) : []);
-    seen.visible = hidden.visible = on && Boolean(object.entry);
+    fat.line.visible = on && Boolean(object.entry);
     if (warn) {
       undither(meshes);
       for (const m of meshes) {
@@ -977,18 +1029,71 @@ function HoverOutline({ registry, aimed, selected, holds, warn = false, color = 
       return;
     }
     mesh.updateWorldMatrix(true, false);
-    for (const l of [seen, hidden]) {
-      l.matrix.copy(mesh.matrixWorld);
-      l.matrixWorld.copy(mesh.matrixWorld);
-    }
-    wireAt(geometry, object.entry.def.shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(mesh.matrixWorld).invert()), true);
+    wireAt(geometry, object.entry.def.shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(mesh.matrixWorld).invert()));
+    fat.update(geometry, mesh.matrixWorld, size);
   });
-  return (
-    <>
-      <primitive object={seen} />
-      <primitive object={hidden} />
-    </>
-  );
+  return <primitive object={fat.line} />;
+}
+
+/**
+ * Lines OUTLINE.px wide on the screen (three's fat lines), in `color` (`dashed`, or not), drawn after every solid thing and a
+ * hair nearer than the surface they lie on. `update(geometry, matrix, size)`: they're `geometry`'s segments
+ * (wireAt's, its draw range), placed by `matrix`, for a window `size`.
+ */
+function wideLines(color, dashed = false) {
+  const geometry = new LineSegmentsGeometry();
+  const material = new LineMaterial({
+    color,
+    linewidth: OUTLINE.px,
+    dashed,
+    dashSize: WIRE_DASH.dash,
+    gapSize: WIRE_DASH.gap,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const line = new LineSegments2(geometry, material);
+  line.matrixAutoUpdate = false;
+  line.visible = false;
+  line.renderOrder = 5;
+  line.frustumCulled = false;
+  line.raycast = () => null;
+  let buffer = null; // the segments' ends, kept and refilled (made again only when they outgrow it)
+  let distances = null; // (dashed: how far along each end is, wireAt's lineDistance)
+  return {
+    line,
+    update(from, matrix, size) {
+      const n = from.drawRange.count; // (vertices: two a segment)
+      const p = from.getAttribute('position').array;
+      if (!buffer || buffer.array.length < n * 3) {
+        geometry.dispose(); // (the old buffers off the GPU)
+        buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(Math.max(n * 3 * 2, 600)), 6, 1);
+        geometry.setAttribute('instanceStart', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
+        geometry.setAttribute('instanceEnd', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
+        if (dashed) {
+          distances = new THREE.InstancedInterleavedBuffer(new Float32Array(buffer.array.length / 3), 2, 1);
+          geometry.setAttribute('instanceDistanceStart', new THREE.InterleavedBufferAttribute(distances, 1, 0));
+          geometry.setAttribute('instanceDistanceEnd', new THREE.InterleavedBufferAttribute(distances, 1, 1));
+        }
+      }
+      buffer.array.set(p.subarray(0, n * 3));
+      buffer.needsUpdate = true;
+      if (dashed) {
+        distances.array.set(from.getAttribute('lineDistance').array.subarray(0, n));
+        distances.needsUpdate = true;
+      }
+      geometry.instanceCount = n / 2;
+      material.resolution.set(size.width, size.height);
+      line.matrix.copy(matrix);
+      line.matrixWorld.copy(matrix);
+    },
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+    },
+  };
 }
 
 const RIM_WIDTH = 0.004; // a grains' or cloth's outline: its share of the distance away (about 3 px in the window's 60° view)
@@ -1047,32 +1152,10 @@ function rimOf(mesh, material) {
   copy.raycast = () => null;
   return copy;
 }
-/** A hover outline's pair of materials, `color`: in sight, solid; behind a surface, dashed (as the wireframe's, in the shape's metres). */
-function hoverMaterials(color) {
-  const nearer = (material, key) => {
-    // drawn a hair nearer the eye than its lines are, so they don't flicker against the surface they lie on
-    material.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <project_vertex>',
-        '#include <project_vertex>\nmvPosition.xyz *= 0.997;\ngl_Position = projectionMatrix * mvPosition;',
-      );
-    };
-    material.customProgramCacheKey = () => key;
-    return material;
-  };
-  // (transparent, so they're drawn after every solid thing, the object included)
-  return [
-    nearer(new THREE.LineBasicMaterial({ color, transparent: true, depthWrite: false }), 'hover-seen'),
-    nearer(
-      new THREE.LineDashedMaterial({ color, dashSize: WIRE_MATERIAL.dashSize, gapSize: WIRE_MATERIAL.gapSize, transparent: true, depthWrite: false, depthFunc: THREE.GreaterDepth }),
-      'hover-hidden',
-    ),
-  ];
-}
-const [HOVER_SEEN, HOVER_HIDDEN] = hoverMaterials(WIRE_MATERIAL.color);
+/** The outlines' blue (the hover tools' and Attach's target): the menus' focus ring's (styles.css, [data-pad-focus]). */
+const OUTLINE_BLUE = '#5aa0ff';
 /** The Delete tool's red: its hover outline, and the reticle. */
 const DELETE_RED = '#ff4040';
-const [HOVER_DELETE_SEEN, HOVER_DELETE_HIDDEN] = hoverMaterials(DELETE_RED);
 
 const DITHERS = new WeakMap(); // an object's material -> its copy, dithered
 /** `material`, every other pixel left out (a checkerboard on the screen): the object half there. */
@@ -1147,85 +1230,78 @@ function SmoothWheelZoom() {
 }
 const _zoomOffset = new THREE.Vector3();
 
+const MOUSE_LOOK = Math.PI; // radians turned for a drag the canvas's height
+/**
+ * The mouse's right drag (off any object: one under it turns that) looks round as the gamepad's right stick
+ * does: the view turned where it stands (the point looked at swung round the camera), not orbited round
+ * what it looks at. Across: about the world's up; up / down: tipped, no further than straight up or down.
+ * Inverted from the stick: dragging right turns left, dragging up looks down (the world pulled round with the mouse).
+ */
+function MouseLook() {
+  const controls = useThree((s) => s.controls);
+  const camera = useThree((s) => s.camera);
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    if (!controls) return;
+    const canvas = gl.domElement;
+    let last = null;
+    const onDown = (e) => {
+      if (e.button === 2) last = { x: e.clientX, y: e.clientY };
+    };
+    const onMove = (e) => {
+      if (!last) return;
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      last = { x: e.clientX, y: e.clientY };
+      if (!controls.enabled || (!dx && !dy)) return; // (an object's being turned instead)
+      const k = MOUSE_LOOK / Math.max(1, canvas.clientHeight);
+      look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
+      controls.update();
+    };
+    const onUp = (e) => {
+      if (e.button === 2) last = null;
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [controls, camera, gl]);
+  return null;
+}
+
 const OUTLINE = { color: '#ffd400', px: 3 }; // the selected object's outline: solid yellow, this many pixels wide
 
 /**
- * The selected object (`id`) outlined in solid yellow, round its silhouette (drei's Outlines, in
- * its mesh). `bodies`: the list, so a resized object (its mesh made again) is outlined anew.
+ * The selected object (`id`) outlined in solid yellow: as every outline, its outline and its near side's edges
+ * of 121° or sharper (wireAt), OUTLINE.px wide, where they can be seen. `bodies`: the list (its shape).
  */
 function SelectedOutline({ registry, id, bodies }) {
-  const mesh = registry.get(id)?.mesh.current;
-  const def = bodies.find((b) => b.id === id);
-  if (!mesh?.geometry || !def) return null;
-  // (Outlines, given an angle, works out these normals itself each time it's made, binning corners a
-  // centimetre apart: on a fine model, made 15 cm across, thousands share a bin, and that takes minutes.
-  // So they're found here, once a shape, and it draws round a stand-in that's only them: angle 0.)
-  return createPortal(
-    <mesh key={`${id}:${def.transform ?? ''}`} geometry={outlineGeometry(mesh.geometry)} material={UNSEEN} raycast={() => null}>
-      <Outlines angle={0} color={OUTLINE.color} thickness={OUTLINE.px} />
-    </mesh>,
-    mesh,
+  const geometry = useMemo(() => new THREE.BufferGeometry(), []);
+  const fat = useMemo(() => wideLines(OUTLINE.color), []);
+  useEffect(
+    () => () => {
+      geometry.dispose();
+      fat.dispose();
+    },
+    [geometry, fat],
   );
+  const size = useThree((s) => s.size);
+  const shape = bodies.find((b) => b.id === id)?.shape;
+  useFrame(({ camera }) => {
+    const mesh = registry.get(id)?.mesh.current;
+    fat.line.visible = Boolean(mesh && shape);
+    if (!fat.line.visible) return;
+    mesh.updateWorldMatrix(true, false);
+    wireAt(geometry, shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(mesh.matrixWorld).invert()));
+    fat.update(geometry, mesh.matrixWorld, size);
+  });
+  return <primitive object={fat.line} />;
 }
 const SELECTED_RIM = rimMaterial(OUTLINE.color);
-const UNSEEN = new THREE.MeshBasicMaterial({ visible: false }); // (the stand-in itself not drawn; its outline is)
-
-const outlines = new WeakMap();
-/**
- * `geometry`'s positions with smooth normals for an outline: each corner's the sum of the faces' round
- * it (welded where they meet, to a millionth of its size), so the outline doesn't split at edges.
- * Made once a geometry, in one pass over it.
- */
-function outlineGeometry(geometry) {
-  if (outlines.has(geometry)) return outlines.get(geometry);
-  const position = geometry.getAttribute('position');
-  const index = geometry.index;
-  geometry.computeBoundingSphere();
-  const unit = (geometry.boundingSphere?.radius || 1) * 1e-6;
-  const key = (i) => `${Math.round(position.getX(i) / unit)},${Math.round(position.getY(i) / unit)},${Math.round(position.getZ(i) / unit)}`;
-  const weld = new Int32Array(position.count);
-  const ids = new Map();
-  for (let i = 0; i < position.count; i++) {
-    const k = key(i);
-    let w = ids.get(k);
-    if (w === undefined) ids.set(k, (w = ids.size));
-    weld[i] = w;
-  }
-  const sums = new Float32Array(ids.size * 3);
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const count = index ? index.count : position.count;
-  for (let t = 0; t + 2 < count; t += 3) {
-    const [i, j, k] = index ? [index.getX(t), index.getX(t + 1), index.getX(t + 2)] : [t, t + 1, t + 2];
-    a.fromBufferAttribute(position, i);
-    b.fromBufferAttribute(position, j);
-    c.fromBufferAttribute(position, k);
-    c.sub(b);
-    a.sub(b);
-    c.cross(a).normalize(); // (the face's normal, each face counting alike)
-    for (const v of [i, j, k]) {
-      sums[weld[v] * 3] += c.x;
-      sums[weld[v] * 3 + 1] += c.y;
-      sums[weld[v] * 3 + 2] += c.z;
-    }
-  }
-  const normals = new Float32Array(position.count * 3);
-  for (let i = 0; i < position.count; i++) {
-    const w = weld[i] * 3;
-    const length = Math.hypot(sums[w], sums[w + 1], sums[w + 2]) || 1;
-    normals[i * 3] = sums[w] / length;
-    normals[i * 3 + 1] = sums[w + 1] / length;
-    normals[i * 3 + 2] = sums[w + 2] / length;
-  }
-  const result = new THREE.BufferGeometry();
-  result.setAttribute('position', position);
-  result.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  if (index) result.setIndex(index);
-  result.boundingSphere = geometry.boundingSphere.clone();
-  outlines.set(geometry, result);
-  return result;
-}
 
 const COLLISION = { color: '#b45cff', dash: 0.006, gap: 0.004, nearer: 0.997 }; // Show Collision Mesh: purple; dashes in the shape's metres; drawn 0.3 % nearer the eye than it is
 
@@ -1248,7 +1324,7 @@ const COLLISION_HIDDEN = collisionMaterial(
 
 /**
  * Display → Show Collision Mesh: each object's collider (its convex pieces) as a purple wireframe in it, its
- * edges on the near side only (as Add Model's wireframe: sharp ones where a face of theirs looks toward the
+ * edges on the near side only (as Add Object's wireframe: sharp ones where a face of theirs looks toward the
  * eye, and the outline): solid where they can be seen, dashed where a surface (its own, mostly) hides them.
  */
 function CollisionMesh({ registry }) {
@@ -1363,7 +1439,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const onResize = (id, transform) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, transform } : b)));
   // grains or cloth resized × k (the gamepad's triggers): made again at that size, where they are (see resizedPour)
   const onResizePour = (id, k) => record() || setBodies((list) => list.map((b) => (b.id === id ? resizedPour(b, k) : b)));
-  // Add Model's and Paste's wireframes: the mouse's, and each controller's
+  // Add Object's and Paste's wireframes: the mouse's, and each controller's
   const mousePreview = useRef(null);
   const leftPreview = useRef(null);
   const rightPreview = useRef(null);
@@ -1377,9 +1453,12 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     record();
     setBodies((list) => withMade(list, body));
   };
-  const padPlace = useRef(null); // the gamepad's A: makes Add Model's (or Paste's) where its wireframe is (PadPreview)
+  const padPlace = useRef(null); // the gamepad's A: makes Add Object's (or Paste's) where its wireframe is (PadPreview)
   // the object Select picked last (its frame shows, to stretch it by)
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelectedRaw] = useState(null);
+  const attaching = useAttaching(); // attach mode's object (Attach.jsx), or null
+  // the platform is never selected (a click on it is a click on the floor: none selected)
+  const setSelected = useCallback((id) => setSelectedRaw(id != null && registry.get(id)?.def.platform ? null : id), [registry]);
   // (gone, by Delete, Undo or the like: none selected)
   useEffect(() => {
     if (selected != null && !bodies.some((b) => b.id === selected)) setSelected(null);
@@ -1388,6 +1467,25 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   useEffect(() => {
     axisLock.axis = null;
   }, [selected]);
+  // attach mode left when its object's no longer the one selected, or gone, or another tool's taken up
+  useEffect(() => {
+    if (attaching != null && (attaching !== selected || state.tool !== 'select' || !bodies.some((b) => b.id === attaching))) stopAttach();
+  }, [attaching, selected, state.tool, bodies]);
+  // attach mode: Enter attaches (to the object outlined blue), Esc leaves it
+  useEffect(() => {
+    if (attaching == null) return;
+    const onKey = (e) => {
+      if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
+      if (e.key === 'Escape') stopAttach();
+      else if (e.key === 'Enter' && attachTarget() != null) attach.now();
+      else return;
+      e.preventDefault();
+      e.stopPropagation(); // (Esc: not Options too)
+      playTick();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [attaching]);
   const aimed = useRef(null); // the object mesh the select reticle is on
   const stretcher = useMemo(() => new Stretcher(registry, holds), [registry, holds]);
   stretcher.onResize = onResize;
@@ -1430,7 +1528,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   }, [registry]);
   // the Transform context menu (transformMenu.js): opened for object `id` (rigid; Select taken up, it selected), its choices
   const openTransform = (id) => {
-    if (id == null || !(registry.has(id) || pours.has(id))) return false; // (soft bodies, cloth, grains too: Gravity only, no frame)
+    if (id == null || !(registry.has(id) || pours.has(id)) || registry.get(id)?.def.platform) return false; // (not the platform) // (soft bodies, cloth, grains too: Gravity only, no frame)
     if (state.tool !== 'select') onSelect(`${PICK_PREFIX}tool:${TOOLS.findIndex((t) => t.value === 'select')}`);
     setSelected(id);
     openTransformMenu(id);
@@ -1445,6 +1543,36 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       const next = rematerial(id, cmd.slice(TRANSFORM.material.length + 1));
       closeTransformMenu();
       if (next) setSelected(next.id); // (made again, a new object: it selected, as the old one was)
+      return;
+    }
+    if (cmd === TRANSFORM.attach) {
+      // attach mode: its wiggling outline, the nearest object's, A / Enter / a click on that one to join them (Attach.jsx)
+      closeTransformMenu();
+      startAttach(id);
+      return;
+    }
+    if (cmd === TRANSFORM.detach) {
+      // its attachments undone, its partners' halves too (Attach.jsx); the menu closed, it still selected
+      const def = registry.get(id)?.def ?? bodies.find((b) => b.id === id);
+      const keys = new Set((def?.attach ?? []).map((h) => h.key));
+      closeTransformMenu();
+      if (!keys.size) return;
+      record();
+      setBodies((list) =>
+        list.map((b) => {
+          if (!b.attach?.some((h) => keys.has(h.key))) return b;
+          const rest = b.attach.filter((h) => !keys.has(h.key));
+          const { attach: _, ...others } = b;
+          return rest.length ? { ...others, attach: rest } : others;
+        }),
+      );
+      return;
+    }
+    if (cmd === TRANSFORM.copy) {
+      // copied (as the Copy tool would), the menu closed and Paste taken up, to put copies down
+      const def = registry.get(id)?.def ?? bodies.find((b) => b.id === id);
+      closeTransformMenu();
+      if (def) setClip(clipOf(def));
       return;
     }
     if (cmd === TRANSFORM.delete) {
@@ -1534,7 +1662,9 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
 
   const paint = (id, color = state.paintColor) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color } : b)));
   // Set Material: the object made again where it is, as it's turned, of the material chosen (or a random one):
-  // its shape and size kept, its colour its new material's (a solid can become a liquid, sand or cloth, and back)
+  // its shape and size kept, its colour its new material's (a solid can become a liquid, sand or cloth, and back).
+  // A soft body or cloth keeps the shape it's in now: its surface as it lies made a shape of its own (shapedShape),
+  // so foam squashed and turned to iron stays squashed, rigid
   const rematerial = (id, chosen = state.material) => {
     const entry = registry.get(id);
     const def = entry?.def ?? bodies.find((b) => b.id === id);
@@ -1550,16 +1680,31 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       pourCentre(id, position); // (grains or cloth: round their middle, as they were turned when made)
       quaternion.setFromEuler(new THREE.Euler(...def.rotation));
     } else return;
-    const shape = shapeOf(def.shape);
-    aboveFloor(position, quaternion, shape.geometry, transformMatrix(def.transform)); // (a puddle made a solid again: not into the floor)
-    const next = made({ shape: def.shape, material: chosen, ...(def.transform && { transform: def.transform }) }, position, quaternion, state.allowed);
+    let shapeId = def.shape;
+    let transform = def.transform;
+    const lying = surfaceNow(id);
+    if (lying) {
+      try {
+        const { shape: shaped, centre } = shapedShape(lying, shapeOf(def.shape).label);
+        [shapeId, transform] = [shaped.id, undefined]; // (its size and squash in the surface itself, as it lies: unturned)
+        position.copy(centre);
+        quaternion.identity();
+      } catch (e) {
+        console.warn('[physics-sandbox] could not keep its shape (made as it was made instead)', e);
+      }
+    }
+    const shape = shapeOf(shapeId);
+    aboveFloor(position, quaternion, shape.geometry, transformMatrix(transform)); // (a puddle made a solid again: not into the floor)
+    const next = made({ shape: shapeId, material: chosen, ...(transform && { transform }) }, position, quaternion, state.allowed);
     if (def.gravity === false) next.gravity = false; // (its own gravity, Movable and being the platform kept: only its material changes)
+    if (def.attach) next.attach = def.attach; // (and its attachments: found again by their keys)
     if (def.movable === false) next.movable = false;
     if (def.platform) next.platform = true;
     record();
     setBodies((list) => list.map((b) => (b.id === id ? next : b)));
     return next;
   };
+  if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial }; // (for tests)
   const [handlers, , click] = useTools({
     remove,
     paint,
@@ -1622,6 +1767,8 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         <WakeOnGravity gravity={state.gravity} />
         <CameraBounds enabled={!inSession && !state.handheld} registry={registry} />
         <SandboxBodies bodies={bodies} setBodies={setBodies} registry={registry} holds={holds} handlers={handlers} />
+        <Attachments registry={registry} />
+        <AttachMode registry={registry} bodies={bodies} setBodies={setBodies} record={record} />
         <AirDrag registry={registry} />
         <Bubbles registry={registry} setBodies={setBodies} />
         <BounceThreshold registry={registry} />
@@ -1644,11 +1791,11 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       {state.glowLights && <GlowLights registry={registry} />}
       <MaterialLabels registry={registry} holds={holds} pointed={pointed} viewScale={viewScale} selected={state.tool === 'select' ? selected : null} textSize={state.textSize} />
       <AxisGizmo selected={state.tool === 'select' ? selected : null} stretcher={stretcher} viewScale={viewScale} />
-      {state.tool === 'select' && selected != null && <SelectedOutline registry={registry} id={selected} bodies={bodies} />}
+      {state.tool === 'select' && selected != null && selected !== attaching && <SelectedOutline registry={registry} id={selected} bodies={bodies} />}
       {state.tool === 'select' && selected != null && !registry.has(selected) && <SelectedRim id={selected} />}
       {/* (mounted in XR too: it keeps the probes' ripples moving) */}
       <Reticle show={!immersive && ['select', 'copy', 'delete', 'color', 'setMaterial'].includes(state.tool)} surfaces={surfaces} aimed={aimed} tint={state.tool === 'color' ? state.paintColor : state.tool === 'delete' ? DELETE_RED : null} />
-      {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
+      {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} platform={false} />}
       {state.tool === 'setMaterial' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
       {state.tool === 'copy' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
       {state.tool === 'delete' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} warn />}
@@ -1722,8 +1869,9 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       ) : (
         <IfInSessionMode deny={['immersive-vr', 'immersive-ar']}>
           {/* (the middle button grabs objects, so it doesn't dolly: the wheel does) */}
-          <OrbitControls makeDefault target={LOOK_AT} enableDamping minDistance={0.3} maxDistance={20} mouseButtons={{ LEFT: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }} />
+          <OrbitControls makeDefault target={LOOK_AT} enableDamping minDistance={0.3} maxDistance={20} mouseButtons={{ LEFT: THREE.MOUSE.PAN, RIGHT: null }} />
           <SmoothWheelZoom />
+          <MouseLook />
         </IfInSessionMode>
       )}
     </>

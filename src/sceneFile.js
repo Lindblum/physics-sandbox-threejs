@@ -21,7 +21,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { lookMaterial, makeBody, paintedLook } from './Physics.jsx';
 import { MATERIALS, materialById } from './materials.js';
-import { SHAPES, shapeOf } from './shapes.js';
+import { SHAPES, shapeOf, shapedFromSave } from './shapes.js';
 import { fluidGrains } from './Fluids.jsx';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -94,6 +94,8 @@ export async function saveScene({ bodies, registry, gravity }) {
       ...(def.gravity === false && { sandbox_gravity: false }),
       ...(def.movable === false && { sandbox_movable: false, sandbox_fixed: true }),
       ...(def.platform && { sandbox_platform: true }),
+      ...shapedData(def.shape),
+      ...(def.attach?.length && { sandbox_attach: def.attach }), // (its joints to others: [{ key, anchor, frame }], the partner's the same key)
     };
     scene.add(mesh);
   }
@@ -130,11 +132,18 @@ function grainsMesh(def, pour, looks) {
     ...(pour.detail && { sandbox_cloth_detail: pour.detail }),
     ...(def.transform && { sandbox_transform: def.transform }),
     sandbox_grains: at.map((x) => round(x, 4)),
+    ...shapedData(def.shape),
     state: material.state,
     mass_kg: round(material.density * (4 / 3) * Math.PI * radius ** 3 * n),
     density_kg_m3: round(material.density),
   };
   return mesh;
+}
+
+/** A shape kept from a soft body's or cloth's surface as it lay (shapedShape): its surface, to make it again on opening. */
+function shapedData(id) {
+  const s = SHAPES[id];
+  return s?.shaped ? { sandbox_shaped: { label: s.label, ...s.shaped } } : {};
 }
 
 function download(blob, name) {
@@ -176,6 +185,7 @@ export async function readScene(file) {
   gltf.scene.updateMatrixWorld(true);
   gltf.scene.traverse((o) => {
     const d = o.userData;
+    if (d?.sandbox_shaped && typeof d.sandbox_shape === 'string') shapedFromSave(d.sandbox_shape, String(d.sandbox_shaped.label ?? 'Shaped'), d.sandbox_shaped); // (a shape a soft body was pressed into)
     if (d?.sandbox_fluid && Array.isArray(d.sandbox_grains) && MATERIALS.some((m) => m.id === d.sandbox_material)) {
       // a pour: its grains where they were (moved with its mesh, if moved in Blender)
       const grains = [];
@@ -205,6 +215,8 @@ export async function readScene(file) {
     if (d.sandbox_gravity === false) motion.gravity = false;
     if (d.sandbox_movable === false) motion.movable = false;
     if (d.sandbox_platform === true) motion.platform = true;
+    if (Array.isArray(d.sandbox_attach))
+      motion.attach = d.sandbox_attach.filter((h) => typeof h?.key === 'string' && h.anchor?.length === 3 && h.frame?.length === 4).map((h) => ({ key: h.key, anchor: h.anchor.map(Number), frame: h.frame.map(Number) }));
     bodies.push(makeBody(d.sandbox_shape, d.sandbox_material, _p.toArray(), [_e.x, _e.y, _e.z], d.sandbox_start === true, motion));
   });
   if (!bodies.length) throw new Error(`${file.name} has no Physics Sandbox objects in it`);

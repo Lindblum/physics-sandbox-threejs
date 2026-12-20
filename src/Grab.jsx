@@ -48,7 +48,7 @@ import { createTouchBallMaterial } from './touchBall.js';
 // (L3 / R3), a stick works the panels docked on its controller from anywhere
 // (its probe turns orange); pressed again, back to flying.
 //
-// With Add Model (or Paste) in hand, each controller shows a wireframe of
+// With Add Object (or Paste) in hand, each controller shows a wireframe of
 // what it would make: on the surface its ray points at (turned the way it
 // points), or, pointing at nothing, round its probe (turned as the hand is).
 // Its trigger makes it there.
@@ -188,7 +188,7 @@ function distanceOutside(entry, p) {
  * `textSize`: Accessibility → Text Size (the panels that much bigger);
  * `onScale(scale)`: the scene scale changed (both grips in mid-air);
  * `onResize(id, transform)`: an object was resized with both hands (its new 3×3, see Physics.jsx makeBody);
- * `placing`: a ref to what Add Model or Paste would make (Scene.jsx
+ * `placing`: a ref to what Add Object or Paste would make (Scene.jsx
  * placingSpec, or null), `onPlace(spec, position, quaternion)` makes it,
  * `surfaces()` the meshes it can rest on, `previews` { left, right } refs to
  * the controllers' wireframes of it; `menus`: a ref to the panels' templates
@@ -753,7 +753,7 @@ export function useControllerGrips({
       g.zone = zone;
     }
 
-    // Add Model or Paste: each controller's wireframe of what it would make, and its trigger making it
+    // Add Object or Paste: each controller's wireframe of what it would make, and its trigger making it
     const spec = placing?.current;
     // (none while anything's held, resized or scaled)
     const busy = HANDS.some((h) => grabs.current[h] && grabs.current[h].target !== 'none') || Boolean(resizing.current || scaling.current);
@@ -873,7 +873,7 @@ export function useControllerGrips({
       let i = Math.max(0, list.findIndex((x) => x.key === f?.key && x.id === f?.id));
       const dy = step(hand, 'y', c.stick.y); // (down: on through the list)
       if (dy) {
-        i = THREE.MathUtils.clamp(i + dy, 0, list.length - 1);
+        i = (i + dy + list.length) % list.length; // (round from the bottom to the top, and back)
         buzz(hand, PULSE.zone);
         stepped = true;
       }

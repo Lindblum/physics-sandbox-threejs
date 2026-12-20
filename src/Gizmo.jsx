@@ -43,6 +43,12 @@ const HANDLE_M = 0.02; // a cube's edge, life size (bigger further off, as the l
 const ARROW = { length: 1.6, radius: 0.55 }; // an arrowhead's (Rotate's, Grab's), tip to base and its base's, in cube edges
 const BEYOND_M = 0.03; // how far past the object's side its cube sits
 const STRETCH = { min: 0.2, max: 10 }; // how much shorter or longer one drag makes it
+
+/**
+ * A rigid object's stretch `f` along an axis kept within STRETCH, either way round: dragged past its far side
+ * (f below 0), it's mirrored, turned inside out along that axis (still at least STRETCH.min of its length).
+ */
+const mirrorable = (f) => Math.sign(f || 1) * THREE.MathUtils.clamp(Math.abs(f), STRETCH.min, STRETCH.max);
 const GIZMO = 'gizmo'; // who holds an object being stretched (see Holds)
 
 const _v = new THREE.Vector3();
@@ -330,7 +336,7 @@ export class Stretcher {
     const along = this.along(at, d.centre, d.dir);
     if (!entry || along == null) return;
     const span = d.ahead + d.behind;
-    const f = THREE.MathUtils.clamp((span + along - d.from) / span, STRETCH.min, STRETCH.max);
+    const f = mirrorable((span + along - d.from) / span); // (past its far side: mirrored)
     // in its own frame: that axis scaled (or the world's, Global), after the resizing it had
     d.now = axisStretch(d.index, f, d.quaternion).multiply(d.transform);
     this.holds.move(d.id, GIZMO, _p.copy(d.centre).addScaledVector(d.dir, (f - 1) * d.behind), _q.copy(d.quaternion));

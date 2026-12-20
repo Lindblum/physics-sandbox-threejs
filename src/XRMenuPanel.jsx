@@ -209,9 +209,9 @@ function centredText(ctx, text, x, cy) {
 /** `warn`: held back while the load is heavy, or Physics → Load then (reddish); `readout`: a value to read, in a well. */
 function drawButtonFrame(ctx, r, { hot, disabled, warn = false, readout = false }) {
   roundRect(ctx, r.x, r.y, r.w, r.h, 18);
-  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : readout ? 'rgba(0, 0, 0, 0.22)' : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.10)';
+  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : readout ? 'rgba(0, 0, 0, 0.22)' : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(90, 160, 255, 0.42)' : 'rgba(255, 255, 255, 0.10)'; // (lit: the focus blue)
   ctx.fill();
-  ctx.strokeStyle = hot ? 'rgba(255, 255, 255, 0.85)' : warn ? 'rgba(255, 64, 64, 0.55)' : 'rgba(255, 255, 255, 0.16)';
+  ctx.strokeStyle = hot ? '#5aa0ff' : warn ? 'rgba(255, 64, 64, 0.55)' : 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = hot ? 4 : 2;
   ctx.stroke();
 }
@@ -396,9 +396,9 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         const { option } = r;
         roundRect(ctx, r.x, r.y, r.w, r.h, 14);
         const hot = option.id === hovered;
-        ctx.fillStyle = option.warn ? 'rgba(255, 64, 64, 0.2)' : hot ? 'rgba(255, 255, 255, 0.24)' : option.selected ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.05)';
+        ctx.fillStyle = option.warn ? 'rgba(255, 64, 64, 0.2)' : hot ? 'rgba(90, 160, 255, 0.42)' : option.selected ? 'rgba(90, 160, 255, 0.28)' : 'rgba(255, 255, 255, 0.05)';
         ctx.fill();
-        ctx.strokeStyle = option.warn ? 'rgba(255, 64, 64, 0.55)' : hot || option.selected ? 'rgba(255, 255, 255, 0.6)' : 'rgba(255, 255, 255, 0.12)';
+        ctx.strokeStyle = option.warn ? 'rgba(255, 64, 64, 0.55)' : hot ? 'rgba(90, 160, 255, 0.9)' : option.selected ? 'rgba(90, 160, 255, 0.7)' : 'rgba(255, 255, 255, 0.12)';
         ctx.lineWidth = hot ? 4 : 2;
         ctx.stroke();
         ctx.globalAlpha = option.disabled ? (option.warn ? 0.7 : 0.4) : 1;

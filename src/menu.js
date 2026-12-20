@@ -21,7 +21,7 @@ export const TOOLS_TOGGLE = 'tools:toggle';
 export const SCALE_RESET = 'scale:reset';
 
 /**
- * The tools, in the Tool dropdown: Select picks objects up; Add Model makes
+ * The tools, in the Tool dropdown: Select picks objects up; Add Object makes
  * one of the Model dropdown's shapes where you click (its wireframe showing
  * where, before); Copy takes an object (its shape, material and size), Paste
  * makes another like it, Delete takes one away; Set Color paints one the colour chosen in Edit → Color;
@@ -29,7 +29,7 @@ export const SCALE_RESET = 'scale:reset';
  */
 export const TOOLS = [
   { value: 'select', label: 'Select', icon: 'select' },
-  { value: 'add', label: 'Add Model', icon: 'add' },
+  { value: 'add', label: 'Add Object', icon: 'add' },
   { value: 'copy', label: 'Copy', icon: 'copy' },
   { value: 'paste', label: 'Paste', icon: 'paste' },
   { value: 'delete', label: 'Delete', icon: 'delete' },
@@ -48,7 +48,7 @@ export function parseColor(id) {
   return /^#[0-9a-f]{6}$/i.test(value) ? { id: name, value: value.toLowerCase() } : null;
 }
 
-/** The Model dropdown's built-in choices: the shapes (see shapes.js), what Add Model makes. */
+/** The Model dropdown's built-in choices: the shapes (see shapes.js), what Add Object makes. */
 export const MODELS = Object.values(SHAPES).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` }));
 /** Model's dropdowns: the curved shapes, the rest (polyhedra), and the models imported. */
 const CURVED = ['sphere', 'cylinder', 'torus', 'helix', 'hollowHemisphere'];
@@ -160,7 +160,7 @@ export function viewPanel(inXR) {
 /**
  * The Edit panel (its id still 'tools'), like grid-game-threejs's Control menu (windowed in the
  * top-right corner; in XR on the right controller): three dropdowns, the tool in
- * use, the model Add Model makes and the material it makes it of.
+ * use, the model Add Object makes and the material it makes it of.
  * `state`: { toolsOpen, tool, model, material, clip (what Copy took, if anything), dropdowns,
  * imported ([{ id, label }]: the models imported, see imports.js), inXR, groups }. Model is a group:
  * Import… first, then the dropdowns Polyhedral, Curved and Imported (each imported model with an X
@@ -246,14 +246,14 @@ export function toolsPanel(state) {
       label: `Model: ${model.label}`,
       icon: model.icon,
       group: { open: (state.groups ?? []).includes('model'), items: modelItems },
-      title: 'What Add Model makes. Picking one takes up Add Model',
+      title: 'What Add Object makes. Picking one takes up Add Object',
     },
     {
       id: 'material',
       label: `Material: ${material.label}`,
       icon: 'material',
       group: { open: (state.groups ?? []).includes('material'), items: materialItems },
-      title: 'What Add Model makes things of',
+      title: 'What Add Object makes things of',
     },
   ];
   return {
@@ -413,7 +413,7 @@ export function transformPanel(state, body) {
     title: 'Object',
     open: true,
     labels: [
-      'Grab', 'Scale', 'Rotate', 'Movable: On', 'Movable: Off', 'Gravity: On', 'Gravity: Off', 'Color', 'Delete', // (its width the same, whatever it shows)
+      'Grab', 'Scale', 'Rotate', 'Color', 'Gravity: On', 'Gravity: Off', 'Movable: On', 'Movable: Off', 'Attach', 'Detach', 'Copy/Paste', 'Delete', // (its width the same, whatever it shows)
       ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`),
       ...MATERIAL_LISTS.flatMap(({ id, name }) => [name, ...MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map((c) => `${name}: ${c.label}`)]),
     ],
@@ -421,13 +421,6 @@ export function transformPanel(state, body) {
       { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...locked },
       { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)' },
       { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...locked },
-      {
-        id: TRANSFORM.movable,
-        label: `Movable: ${movable ? 'On' : 'Off'}`,
-        icon: movable ? 'movable' : 'fixed',
-        ...(solid ? { title: 'Whether it can move (Off: locked where it is, as the platform is: nothing moves it, nor can it be picked up)' } : { disabled: true, title: 'Solid objects only' }),
-      },
-      { id: TRANSFORM.gravity, label: `Gravity: ${gravity ? 'On' : 'Off'}`, icon: gravity ? 'gravity' : 'gravityOff', title: 'Whether it falls (Off: it floats where it is put)' },
       { id: TRANSFORM.color, label: 'Color', icon: 'palette', color: { value: body.color ?? materialById(body.material)?.look.color ?? '#ffffff' }, disabled: state.inXR, title: colorTitle },
       {
         id: TRANSFORM.material,
@@ -436,6 +429,32 @@ export function transformPanel(state, body) {
         group: { open: (state.groups ?? []).includes(TRANSFORM.material), items },
         title: 'Make it of another material, where it is',
       },
+      { id: TRANSFORM.gravity, label: `Gravity: ${gravity ? 'On' : 'Off'}`, icon: gravity ? 'gravity' : 'gravityOff', title: 'Whether it falls (Off: it floats where it is put)' },
+      {
+        id: TRANSFORM.movable,
+        label: `Movable: ${movable ? 'On' : 'Off'}`,
+        icon: movable ? 'movable' : 'fixed',
+        ...(solid ? { title: 'Whether it can move (Off: locked where it is, as the platform is: nothing moves it, nor can it be picked up)' } : { disabled: true, title: 'Solid objects only' }),
+      },
+      {
+        id: TRANSFORM.attach,
+        label: 'Attach',
+        icon: 'attach',
+        ...(!solid || body.fluid
+          ? { disabled: true, title: 'Solid objects only' }
+          : !movable
+            ? locked
+            : state.inXR
+              ? { disabled: true, title: 'Leave XR to attach' }
+              : { title: 'Join it to the nearest object within 5 cm: A, Enter or a click on that one (outlined grey) joins them; B or Esc, not' }),
+      },
+      {
+        id: TRANSFORM.detach,
+        label: 'Detach',
+        icon: 'detach',
+        ...(state.attached ? { title: 'Undo its attachments: it and every object it is attached to come apart' } : { disabled: true, title: 'Not attached to anything' }),
+      },
+      { id: TRANSFORM.copy, label: 'Copy/Paste', icon: 'copy', title: 'Copy it, and take up Paste to put copies down' },
       { id: TRANSFORM.delete, label: 'Delete', icon: 'delete', title: 'Take it out of the scene' },
     ],
   };

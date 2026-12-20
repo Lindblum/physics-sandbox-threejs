@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { silhouetteIcon } from './silhouette.js';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -278,6 +279,14 @@ function cube() {
   return { ...shape, pieces: null, area: CUBE_SIZE ** 2, drag: 1.05, icon: undefined };
 }
 
+/** A right prism on a regular `sides`-gon, standing on it, every edge PRISM_EDGE long (round the ends and up the sides). */
+function prism(id, label, sides) {
+  const r = PRISM_EDGE / (2 * Math.sin(Math.PI / sides)); // (the end's corners this far from its middle)
+  const end = (y) => Array.from({ length: sides }, (_, i) => v3(r * Math.cos((i / sides) * Math.PI * 2 + Math.PI / 2), y, r * Math.sin((i / sides) * Math.PI * 2 + Math.PI / 2)));
+  return polyhedron(id, label, [[...end(-PRISM_EDGE / 2), ...end(PRISM_EDGE / 2)]]);
+}
+const PRISM_EDGE = 0.1; // m
+
 // drawn to match the icons (24 px, 1.5 px strokes), as smooth shapes have no edges to draw
 const svg = (d) =>
   `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><path d="${d}" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -487,6 +496,9 @@ function bowl() {
 export const SHAPES = Object.fromEntries(
   [
     cube(),
+    prism('triangularPrism', 'Triangular Prism', 3),
+    prism('pentagonalPrism', 'Pentagonal Prism', 5),
+    prism('hexagonalPrism', 'Hexagonal Prism', 6),
     sphere(),
     cylinder(),
     torus(),
@@ -566,10 +578,10 @@ export function transformedShape(id, transform) {
 }
 
 // a shape's wireframe, for showing where it would go: its edges, by the angle between their two faces.
-// Those 120° or sharper (the faces' normals 60° or more apart) show on its near side, where a face
+// Those 121° or sharper (the faces' normals 59° or more apart) show on its near side, where a face
 // of theirs looks toward the eye (not behind it); open borders always; the rest only on its outline,
 // where one face looks toward the eye and the other away (see wireAt)
-const SHARP_EDGE = THREE.MathUtils.degToRad(60); // between the normals: a 120° edge
+const SHARP_EDGE = THREE.MathUtils.degToRad(59); // between the normals: a 121° edge (a hexagon's 120° corners counted sharp, clear of rounding)
 const wires = new Map();
 /**
  * Shape `id`'s edges, in its own metres: { sharp, soft }, Float32Arrays of 12 a segment (its ends,
@@ -658,7 +670,7 @@ export function wireAt(geometry, id, eye, farSide = false) {
 
 /**
  * Fills `geometry` with `edges` (edgesOf's, or colliderEdgesOf's) as seen from `eye`, as wireAt does;
- * with `farSide`, the sharp edges on the far side too.
+ * with `farSide`, the sharp edges on the far side too; with `farSide` 'only', those alone.
  */
 export function wireOf(geometry, edges, eye, farSide = false) {
   const { sharp, soft } = edges;
@@ -683,9 +695,10 @@ export function wireOf(geometry, edges, eye, farSide = false) {
     n += 6;
   };
   // sharp: a border always; else where either face looks toward the eye (the near side), or all of them (farSide)
-  for (let i = 0; i < sharp.length; i += 12) add(sharp, i, (s1, s2, border) => farSide || border || s1 > 0 || s2 > 0);
+  const near = (s1, s2, border) => border || s1 > 0 || s2 > 0;
+  for (let i = 0; i < sharp.length; i += 12) add(sharp, i, (s1, s2, border) => (farSide === 'only' ? !near(s1, s2, border) : farSide || near(s1, s2, border)));
   // soft: on the outline only, one face toward the eye and the other away
-  for (let i = 0; i < soft.length; i += 12) add(soft, i, (s1, s2) => s1 * s2 < 0);
+  if (farSide !== 'only') for (let i = 0; i < soft.length; i += 12) add(soft, i, (s1, s2) => s1 * s2 < 0);
   // each segment measured on from the last, as LineSegments.computeLineDistances does
   const d = geometry.getAttribute('lineDistance').array;
   let along = 0;
@@ -866,6 +879,46 @@ function trimmed(box, planes) {
   for (const face of faces) for (const p of face) if (!points.some((q) => q.distanceToSquared(p) < 1e-14)) points.push(p);
   return points;
 }
+/**
+ * A soft body's or cloth's surface as it lies now made a shape of its own (Set Material on one: what it's
+ * made of next keeps the shape it was pressed into). `geometry`: indexed, closed, in metres, its triangles
+ * outward (Cloth.jsx's surfaceNow). Centred on its bounds (the caller places it there: `centre`, world).
+ * Smooth-shaded where it bends, its sharp creases kept by edgesOf; collides as convex pieces, as an import;
+ * cloth or a soft body made of it again starts from this surface. `label`: the shape's it was made as.
+ * Kept in SHAPES until the page is reloaded; a saved scene carries its surface (`shaped`) to make it again.
+ */
+export function shapedShape(geometry, label, id = `shaped-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`) {
+  for (const name of Object.keys(geometry.attributes)) if (name !== 'position') geometry.deleteAttribute(name);
+  geometry.computeBoundingBox();
+  const centre = geometry.boundingBox.getCenter(new THREE.Vector3());
+  geometry.translate(-centre.x, -centre.y, -centre.z);
+  const surface = geometry.clone();
+  geometry.computeVertexNormals();
+  const soup = geometry.toNonIndexed();
+  const shape = importedShape(id, label, soup, { fit: false, normals: true, surface });
+  shape.shaped = { positions: Array.from(surface.getAttribute('position').array, (x) => +x.toFixed(5)), index: Array.from(surface.index.array) };
+  try {
+    shape.icon = silhouetteIcon(shape.geometry);
+  } catch {
+    shape.icon = undefined; // (the Imported icon)
+  }
+  return { shape, centre };
+}
+
+/** A saved scene's shaped shape (`{ positions, index }`, see shapedShape) made again under its own id, if it isn't already. */
+export function shapedFromSave(id, label, data) {
+  if (SHAPES[id]) return SHAPES[id];
+  if (!Array.isArray(data?.positions) || !Array.isArray(data?.index) || data.index.length < 12) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(data.positions.map(Number), 3));
+  g.setIndex(data.index.map(Number));
+  try {
+    return shapedShape(g, label, id).shape;
+  } catch {
+    return null;
+  }
+}
+
 const _cutA = new THREE.Vector3();
 const _cutB = new THREE.Vector3();
 
@@ -878,7 +931,7 @@ const _cutB = new THREE.Vector3();
  * are theirs (the file's mesh needn't be closed). Throws if it's flat (no volume
  * to collide with).
  */
-export function importedShape(id, label, geometry) {
+export function importedShape(id, label, geometry, { fit = true, normals = false, surface } = {}) {
   geometry.computeBoundingBox();
   const centre = geometry.boundingBox.getCenter(new THREE.Vector3());
   geometry.translate(-centre.x, -centre.y, -centre.z);
@@ -886,7 +939,7 @@ export function importedShape(id, label, geometry) {
   let far = 0;
   for (let i = 0; i < pos.count; i++) far = Math.max(far, Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i)));
   if (!(far > 0)) throw new Error('It has no size');
-  geometry.scale(POLY_RADIUS / far, POLY_RADIUS / far, POLY_RADIUS / far);
+  if (fit) geometry.scale(POLY_RADIUS / far, POLY_RADIUS / far, POLY_RADIUS / far);
   const step = Math.max(1, Math.floor(pos.count / IMPORT_HULL_POINTS));
   const sample = [];
   for (let i = 0; i < pos.count; i += step) sample.push(v3(pos.getX(i), pos.getY(i), pos.getZ(i)));
@@ -896,7 +949,7 @@ export function importedShape(id, label, geometry) {
   let pieces = decompose(geometry, hull);
   let volume = pieces.reduce((v, piece) => v + volumeOf(new ConvexGeometry(piece)), 0);
   if (!(volume > 1e-8)) [pieces, volume] = [[hull], volumeOf(hullGeometry)]; // (nothing solid found: its hull, as before)
-  geometry.computeVertexNormals();
+  if (!normals) geometry.computeVertexNormals();
   planarUVs(geometry);
   const planes = pieces.map(planesOf);
   const all = pieces.flat();
@@ -914,7 +967,7 @@ export function importedShape(id, label, geometry) {
     area: Math.PI * ((3 * volume) / (4 * Math.PI)) ** (2 / 3),
     drag: 0.8,
     imported: true,
-    surface: hullGeometry, // (what cloth and soft bodies of it are made from: closed, and not too fine)
+    surface: surface ?? hullGeometry, // (what cloth and soft bodies of it are made from: closed, and not too fine)
   };
   SHAPES[id] = shape;
   wires.delete(id); // (made again under the same id: its edges found again)

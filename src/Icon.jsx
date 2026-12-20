@@ -250,6 +250,8 @@ const liquidSmooth = drawn('M12 3.25s6.25 6.6 6.25 10.75a6.25 6.25 0 0 1-12.5 0C
 const liquidDrops = drawn('M7.5 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM16.25 9a3.25 3.25 0 1 1-6.5 0 3.25 3.25 0 0 1 6.5 0ZM12.75 17.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 0 1 5.5 0ZM21.25 16.25a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z');
 
 // Copy: two sheets, one over the other; Grid: a lattice
+const attach = drawn('M10.5 13.5a3.75 3.75 0 0 0 5.3 0l3-3a3.75 3.75 0 0 0-5.3-5.3l-1.1 1.1M13.5 10.5a3.75 3.75 0 0 0-5.3 0l-3 3a3.75 3.75 0 0 0 5.3 5.3l1.1-1.1'); // (a chain's two links: Attach)
+const detach = drawn('M10.5 13.5l-1.1 1.1M13.5 10.5l1.1-1.1M8.1 12.6l-2.6 2.6a3.75 3.75 0 0 0 5.3 5.3l2.6-2.6M15.9 11.4l2.6-2.6a3.75 3.75 0 0 0-5.3-5.3l-2.6 2.6M4.5 4.5l15 15'); // (the chain's links apart, struck through: Detach)
 const copy = drawn('M8.75 8.75h10.5v10.5H8.75ZM15.25 8.75v-4H4.75v10.5h4');
 // a pencil
 const pencil = drawn('M15.75 4.75 19.25 8.25 8.5 19H5v-3.5ZM13.25 7.25l3.5 3.5');
@@ -269,6 +271,8 @@ ${vibrationBody}
 </svg>`;
 
 const ICONS = {
+  attach,
+  detach,
   copy,
   paste: recolour(clipboard),
   delete: recolour(trash),

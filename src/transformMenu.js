@@ -14,6 +14,9 @@ export const TRANSFORM = {
   movable: 'transform:movable',
   color: 'transform:color',
   material: 'transform:material',
+  attach: 'transform:attach',
+  detach: 'transform:detach',
+  copy: 'transform:copy',
   delete: 'transform:delete',
 };
 /** The Transform menu's Material list's ids (its Random, its kinds' dropdowns): this, then Edit's id. */
