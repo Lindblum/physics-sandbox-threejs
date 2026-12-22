@@ -1304,13 +1304,15 @@ function labelIcon(name) {
 }
 
 /**
- * A label's canvas: its model's icon at the left, then `text`, in a rounded box `body` px tall
+ * A label's canvas: its icons at the left (`icon`: a name, or a list: the model's, then Movable: Off's and
+ * Gravity: Off's where they're so), then `text`, in a rounded box `body` px tall
  * with a speech bubble's tail under its middle, `tail` px long, pointing down at the object.
  * `font`: px; `u`: the menus' px (their pad, icon, radius) as canvas px. Returns { texture, aspect, total (canvas px tall) }.
  */
 function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
-  const img = labelIcon(icon);
-  const key = `${text}|${icon}|${Boolean(img)}|${body}|${font}|${u}`;
+  const names = [icon].flat().filter(Boolean);
+  const imgs = names.map(labelIcon);
+  const key = `${text}|${names.join(',')}|${imgs.filter(Boolean).length}|${body}|${font}|${u}`;
   if (labelTextures.has(key)) return labelTextures.get(key);
   if (labelTextures.size > 200) {
     for (const t of labelTextures.values()) t.texture.dispose();
@@ -1320,8 +1322,10 @@ function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
   const ctx = document.createElement('canvas').getContext('2d');
   ctx.font = fontCss;
   const pad = 8 * u; // (--ui-pad-x)
-  const iconPx = icon ? 20 * u : 0; // (--ui-icon)
-  const w = Math.ceil(ctx.measureText(text).width + 2 * pad + (icon ? iconPx + pad : 0) + 2 * line);
+  const iconPx = 20 * u; // (--ui-icon)
+  const iconGap = 4 * u; // between one icon and the next
+  const icons = names.length ? names.length * iconPx + (names.length - 1) * iconGap + pad : 0;
+  const w = Math.ceil(ctx.measureText(text).width + 2 * pad + icons + 2 * line);
   const h = Math.round(body + tail);
   ctx.canvas.width = w;
   ctx.canvas.height = h;
@@ -1355,8 +1359,8 @@ function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
   ctx.lineJoin = 'round';
   ctx.stroke();
   let x = line + pad;
-  if (img) ctx.drawImage(img, x, (body - iconPx) / 2, iconPx, iconPx);
-  if (icon) x += iconPx + pad;
+  imgs.forEach((img, i) => img && ctx.drawImage(img, x + i * (iconPx + iconGap), (body - iconPx) / 2, iconPx, iconPx));
+  x += icons;
   ctx.font = fontCss;
   ctx.fillStyle = '#e8ecf2'; // (--text)
   ctx.textAlign = 'left';
@@ -1392,6 +1396,27 @@ export function massText(kg) {
   return `${three(kg / 1000)} t`;
 }
 
+/** Objects that refused a move (Movable: Off): id -> when (performance.now()). Their outline flashes red a moment (Scene.jsx). */
+export const lockedFlash = new Map();
+export const LOCKED_FLASH_MS = 400;
+/** Object `id` (Movable: Off) tried to move: its outline red for LOCKED_FLASH_MS. */
+export function flashLocked(id) {
+  lockedFlash.set(id, performance.now());
+}
+/** Whether object `id`'s outline is flashing red now. */
+export function isFlashing(id) {
+  const at = lockedFlash.get(id);
+  if (at == null) return false;
+  if (performance.now() - at < LOCKED_FLASH_MS) return true;
+  lockedFlash.delete(id);
+  return false;
+}
+
+/** An object's label, hovered, held or selected alike: its material's name, its mass and its volume (those known). */
+export function objectLabelText(name, mass, volume) {
+  return [name, mass ? massText(mass) : null, volume ? volumeText(volume) : null].filter(Boolean).join(' · ');
+}
+
 const LABELS = 6; // as many as can show at once: held by two grips and a pointer, pointed at by two rays and the mouse
 const _at = new THREE.Vector3();
 
@@ -1410,6 +1435,9 @@ function menuLabelTexture(text, ts, icon) {
   const e = drawLabel({ text, icon, body: Math.round(30 * ts * dpr), tail: Math.round(7 * ts * dpr), font: 14 * ts * dpr, weight: 400, u: ts * dpr, border: 'rgba(255, 255, 255, 0.14)', line: dpr });
   return { ...e, height: e.total / dpr }; // (CSS px, the tail's included)
 }
+
+/** A label's icons for object `def`: its model's, then Movable: Off's and Gravity: Off's (the Object menu's) where they're so. */
+const iconsOf = (def) => [modelIcon(def?.shape), def?.movable === false ? 'fixed' : null, def?.gravity === false ? 'gravityOff' : null].filter(Boolean);
 
 const LABEL_GAP_PX = 3; // windowed: px between the object's top and its label's tail
 
@@ -1438,14 +1466,16 @@ export function MaterialLabels({ registry, holds, pointed, viewScale, selected =
         const mass = (entry.body.current?.mass() ?? 0) * grown;
         const volume = entry.measure.volume * grown;
         entry.mesh.current.getWorldPosition(_at);
-        // (the selected one: its volume too)
-        const text = [entry.material.name, mass ? massText(mass) : null, id === selected ? volumeText(volume) : null].filter(Boolean).join(' · ');
-        return [{ text, icon: modelIcon(entry.def.shape), at: _at.clone(), reach: entry.measure.radius * Math.cbrt(grown) }];
+        const text = objectLabelText(entry.material.name, mass, volume);
+        return [{ text, icon: iconsOf(entry.def), at: _at.clone(), reach: entry.measure.radius * Math.cbrt(grown) }];
       }
       const pour = pours.get(id);
       if (!pour?.bodies.length) return [];
       const hold = [...grainHolds.values()].find((h) => h.id === id);
-      return [{ text: `${pour.material.name} · ${massText(pourMass(id))}`, icon: modelIcon(pour.def?.shape), at: hold ? hold.point.clone() : pourCentre(id, new THREE.Vector3()), reach: pour.radius * 4 }];
+      const mass = pourMass(id);
+      // (a cloth's or soft body's: what it was blown with; grains' and liquids': their mass's worth of the material)
+      const volume = pour.volume ?? (pour.material.density ? mass / pour.material.density : null);
+      return [{ text: objectLabelText(pour.material.name, mass, volume), icon: iconsOf(pour.def), at: hold ? hold.point.clone() : pourCentre(id, new THREE.Vector3()), reach: pour.radius * 4 }];
     });
     const k = viewScale();
     sprites.current.forEach((sprite, i) => {

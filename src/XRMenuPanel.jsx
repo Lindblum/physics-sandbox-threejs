@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { iconSvg } from './Icon.jsx';
-import { parseSlide, settingItems, slideEndId, slideId, snapToSlider, splitLabel } from './menu.js';
+import { FLOW_ROOT, flowLabels, parseSlide, settingItems, slideEndId, slideId, snapToSlider, splitLabel } from './menu.js';
 import { useGazeTarget } from './Gaze.jsx';
 import { guideImage } from './controlsGuide.js';
 
@@ -95,6 +95,7 @@ function labelWidth(label) {
 const TRACK = 280;
 const KNOB = 17; // the knob's radius
 const SLIDER_BLUE = '#5aa0ff';
+const METER_EASE = 6; // per second: how quickly a readout's bar closes on its value (most of the way between two of perf.js's updates)
 const sliderTrack = (r) => ({ x0: r.x + r.w - INSET - KNOB - TRACK, x1: r.x + r.w - INSET - KNOB });
 /** Slider `item`'s value at canvas x `px` on button rect `r`, snapped to its steps. */
 function sliderValueAt(item, r, px) {
@@ -102,6 +103,18 @@ function sliderValueAt(item, r, px) {
   const { min, max } = item.slider;
   return snapToSlider(item.slider, min + clamp((px - x0) / (x1 - x0), 0, 1) * (max - min));
 }
+
+/** The widest of `choices` (a dropdown's) as drawn, its check mark's room included. */
+function choiceWidth(choices) {
+  const one = ({ label, icon }) => textWidth(label, OPTION_FONT) + (icon ? OPTION_ICON + OPTION_ICON_GAP : 0);
+  return 2 * INSET + CHECK + 10 + Math.max(0, ...choices.map(one));
+}
+
+/**
+ * A `flow` panel's lists' column counts, as last laid out: panel id -> (list id -> columns), for focusables (Grab.jsx's
+ * stick steps through them as drawn).
+ */
+export const xrColumns = new Map();
 
 function panelWidth(title, labels, choices, sliderLabels, halfLabels, corner) {
   // the settings sit indented in their groups, and their choices further, two to a row
@@ -111,8 +124,7 @@ function panelWidth(title, labels, choices, sliderLabels, halfLabels, corner) {
   const halfRow = halfLabels.length ? OPTION_INDENT + 2 * (INSET + ICON + ICON_GAP + Math.max(...halfLabels.map(labelWidth)) + INSET) + GAP : 0;
   // a slider: its label, then its track
   const slider = OPTION_INDENT + Math.max(0, ...sliderLabels.map((l) => INSET + ICON + ICON_GAP + labelWidth(l) + 24 + TRACK + KNOB + INSET));
-  const choiceWidth = ({ label, icon }) => textWidth(label, OPTION_FONT) + (icon ? OPTION_ICON + OPTION_ICON_GAP : 0);
-  const choice = 2 * INSET + CHECK + 10 + Math.max(0, ...choices.map(choiceWidth));
+  const choice = choiceWidth(choices);
   const choiceRow = 2 * OPTION_INDENT + 2 * choice + OPTION_GAP;
   const titleRow = TOGGLE + 24 + textWidth(title, TITLE_FONT) + (corner ? 24 + cornerWidth(corner) : 0);
   return Math.ceil(2 * PAD + Math.max(button, halfRow, slider, choiceRow, titleRow));
@@ -126,20 +138,73 @@ const bodyTop = (lines) => TITLE_Y + 34 + lines * LINE_H + 10;
  * `item` for a button or `option` for a choice in an open dropdown.
  * `lists`: false lays it out as if every group and dropdown were closed.
  */
-function layout(toggleId, open, items, lines, panelW, lists = true) {
+function layout(toggleId, open, items, lines, panelW, lists = true, flow = null, cols = null) {
   const rects = [{ id: toggleId, x: PAD, y: TITLE_Y - TOGGLE / 2, w: TOGGLE, h: TOGGLE }];
   // collapsed: the panel around its toggle button alone, the same margin on every side
   if (!open) return { width: 2 * PAD + TOGGLE, height: 2 * (TITLE_Y - TOGGLE / 2) + TOGGLE, rects };
   let y = bodyTop(lines);
   // buttons from `x` to the panel's right padding; a group's settings and a
   // dropdown's choices go beneath, indented
+  // (`flow` { col, choice }: as many columns of buttons as fit, each at least `col` wide, and of choices, `choice`; what
+  // opens beneath a button spans the width, what follows starting a row; `cols` gets each list's count)
+  const flowPlace = (list, x, listId) => {
+    const w = panelW - PAD - x;
+    const n = Math.max(1, Math.floor((w + GAP) / (flow.col + GAP)));
+    if (cols) cols[listId] = n;
+    const cellW = (w - (n - 1) * GAP) / n;
+    let col = 0;
+    let pairing = false; // the first of two halves placed: the next shares its cell
+    const endRow = () => {
+      if (col === 0) return;
+      col = 0;
+      y += BUTTON_H + GAP;
+    };
+    list.forEach((item, k) => {
+      const cx = x + col * (cellW + GAP);
+      const second = item.half && pairing;
+      pairing = item.half && !pairing && Boolean(list[k + 1]?.half);
+      const halfW = (cellW - GAP) / 2;
+      if (item.half && (second || pairing)) rects.push({ id: item.id, item, x: second ? cx + halfW + GAP : cx, y, w: halfW, h: BUTTON_H });
+      else rects.push({ id: item.id, item, x: cx, y, w: cellW, h: BUTTON_H });
+      if (!pairing) {
+        col += 1;
+        if (col >= n) endRow();
+      }
+      if (!lists || !(item.group?.open || item.dropdown?.open)) return;
+      endRow();
+      if (item.group?.open) flowPlace(item.group.items, x + OPTION_INDENT, item.id);
+      if (item.dropdown?.open) placeChoices(item, x, w);
+    });
+    endRow();
+  };
+  // an open dropdown's choices beneath its button (from `x`, `w` wide), indented, two to a row (a flow panel's: as many as fit)
+  const placeChoices = (item, x, w) => {
+    const span = w - OPTION_INDENT;
+    const n = flow ? Math.max(2, Math.floor((span + OPTION_GAP) / (flow.choice + OPTION_GAP))) : 2;
+    if (cols) cols[item.id] = n;
+    const optionW = (span - (n - 1) * OPTION_GAP) / n;
+    item.dropdown.options.forEach((option, i) => {
+      const r = {
+        id: option.id,
+        option,
+        x: x + OPTION_INDENT + (i % n) * (optionW + OPTION_GAP),
+        y: y + Math.floor(i / n) * (OPTION_H + OPTION_GAP),
+        w: optionW,
+        h: OPTION_H,
+      };
+      // an imported model's X, at the choice's right end (before it, so a press there finds the X; the choice draws it)
+      if (option.remove) rects.push({ id: option.remove.id, remove: option, x: r.x + r.w - OPTION_H, y: r.y, w: OPTION_H, h: OPTION_H });
+      rects.push(r);
+    });
+    y += Math.ceil(item.dropdown.options.length / n) * (OPTION_H + OPTION_GAP) + GAP - OPTION_GAP;
+  };
   const place = (list, x) => {
     const w = panelW - PAD - x;
     const halfW = (w - GAP) / 2;
     let halfRow = null; // a row with one half-width setting in it so far: its y
     for (const item of list) {
       if (item.half) {
-        // half-width settings (Physics' Allow toggles): two to a row
+        // half-width settings (Scene's Allow toggles): two to a row
         if (halfRow !== null) {
           rects.push({ id: item.id, item, x: x + halfW + GAP, y: halfRow, w: halfW, h: BUTTON_H });
           halfRow = null;
@@ -163,25 +228,11 @@ function layout(toggleId, open, items, lines, panelW, lists = true) {
         rects.push({ id: `guide:${item.id}`, guide: item.group.guide, x: gx, y, w: gw, h: gh });
         y += gh + GAP;
       }
-      if (!item.dropdown?.open) continue;
-      const optionW = (w - OPTION_INDENT - OPTION_GAP) / 2;
-      item.dropdown.options.forEach((option, i) => {
-        const r = {
-          id: option.id,
-          option,
-          x: x + OPTION_INDENT + (i % 2) * (optionW + OPTION_GAP),
-          y: y + Math.floor(i / 2) * (OPTION_H + OPTION_GAP),
-          w: optionW,
-          h: OPTION_H,
-        };
-        // an imported model's X, at the choice's right end (before it, so a press there finds the X; the choice draws it)
-        if (option.remove) rects.push({ id: option.remove.id, remove: option, x: r.x + r.w - OPTION_H, y: r.y, w: OPTION_H, h: OPTION_H });
-        rects.push(r);
-      });
-      y += Math.ceil(item.dropdown.options.length / 2) * (OPTION_H + OPTION_GAP) + GAP - OPTION_GAP;
+      if (item.dropdown?.open) placeChoices(item, x, w);
     }
   };
-  place(items, PAD);
+  if (flow) flowPlace(items, PAD, FLOW_ROOT);
+  else place(items, PAD);
   return { width: panelW, height: y - GAP + PAD, rects };
 }
 
@@ -206,7 +257,7 @@ function centredText(ctx, text, x, cy) {
   ctx.fillText(text, x, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
 }
 
-/** `warn`: held back while the load is heavy, or Physics → Load then (reddish); `readout`: a value to read, in a well. */
+/** `warn`: held back while the load is heavy, or Performance → Load then (reddish); `readout`: a value to read, in a well. */
 function drawButtonFrame(ctx, r, { hot, disabled, warn = false, readout = false }) {
   roundRect(ctx, r.x, r.y, r.w, r.h, 18);
   ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : readout ? 'rgba(0, 0, 0, 0.22)' : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(90, 160, 255, 0.42)' : 'rgba(255, 255, 255, 0.10)'; // (lit: the focus blue)
@@ -274,6 +325,20 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
   const [pointerKey, setPointerKey] = useState(null);
   const [gazeKey, setGazeKey] = useState(null);
   const [iconsLoaded, setIconsLoaded] = useState(0);
+  // readouts' bars (Performance → Load), as drawn: eased toward their values each frame, redrawn while they move
+  const meters = useRef(new Map()); // item id -> the value drawn
+  const [meterTick, setMeterTick] = useState(0);
+  useFrame((_, dt) => {
+    let moved = false;
+    for (const item of settingItems(items)) {
+      if (!item.meter) continue;
+      const shown = meters.current.get(item.id) ?? item.meter.value;
+      const next = Math.abs(item.meter.value - shown) < 0.002 ? item.meter.value : shown + (item.meter.value - shown) * (1 - Math.exp(-dt * METER_EASE));
+      if (next !== shown) moved = true;
+      meters.current.set(item.id, next);
+    }
+    if (moved) setMeterTick((n) => n + 1);
+  });
   const lines = status ? 1 : 0;
   const panelW = useMemo(() => {
     const settings = settingItems(items);
@@ -282,20 +347,32 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
     const like = (test) => all.filter((l) => settings.some((i) => test(i) && splitLabel(i.label).name === splitLabel(l).name));
     return panelWidth(title, all, choices, like((i) => i.slider), like((i) => i.half), corner);
   }, [title, labels, items, corner?.widest]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a flow panel (the Edit panel, the Object menu): its columns at least its natural width, its choices' the widest's
+  const flow = useMemo(
+    () => (panel.flow ? { col: Math.min(panelW - 2 * PAD, INSET + ICON + ICON_GAP + Math.max(0, ...flowLabels(panel.labels ?? [], items).filter((l) => !(panel.halfNames ?? []).includes(splitLabel(l).name)).map(labelWidth)) + ICON_GAP + TRAILING + INSET), choice: choiceWidth(settingItems(items).flatMap((item) => item.dropdown?.options ?? []).filter((o) => !o.remove)) } : null),
+    [panel.flow, panelW, items, panel.labels, panel.halfNames],
+  );
   // { w, h } in canvas px, dragged to with the grip: the width, and the height it may grow to
   const [size, setSize] = useState(null);
   const maxH = size?.h ?? MAX_VIEW_H;
   // too tall: the panel stops at maxH, the settings scroll between the title
   // and the bottom edge, and the scrollbar gets a column on the right
   // (a layout's height doesn't depend on its width)
-  const scrollable = useMemo(() => open && layout(toggle.id, open, items, lines, panelW).height > maxH, [open, items, lines, panelW, maxH]);
+  const scrollable = useMemo(() => open && layout(toggle.id, open, items, lines, size?.w ?? panelW, true, flow).height > maxH, [open, items, lines, panelW, maxH, flow, size?.w]);
   const scrollColumn = scrollable ? SCROLL_GAP + SCROLL_COLUMN - PAD / 2 : 0;
   const buttonsW = size && open ? size.w - scrollColumn : panelW;
-  const { width: contentW, height: contentH, rects } = useMemo(() => layout(toggle.id, open, items, lines, buttonsW), [open, items, lines, buttonsW]);
+  const { width: contentW, height: contentH, rects, cols } = useMemo(() => {
+    const cols = {};
+    return { ...layout(toggle.id, open, items, lines, buttonsW, true, flow, cols), cols };
+  }, [open, items, lines, buttonsW, flow]);
+  useEffect(() => {
+    if (flow) xrColumns.set(panel.id, cols);
+    return () => xrColumns.delete(panel.id);
+  }, [flow, cols, panel.id]);
   // the open panel's height with its dropdowns closed: the top edge stays put
   // as a list opens below or the grip is dragged, and collapsed, the gear
   // keeps to the top-left corner
-  const openHeight = useMemo(() => Math.min(layout(toggle.id, true, items, lines, panelW, false).height, MAX_VIEW_H), [items, lines, panelW]);
+  const openHeight = useMemo(() => Math.min(layout(toggle.id, true, items, lines, panelW, false, flow).height, MAX_VIEW_H), [items, lines, panelW, flow]);
 
   const width = contentW + scrollColumn;
   const height = scrollable ? maxH : contentH;
@@ -475,6 +552,27 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         ctx.fill();
         ctx.fillStyle = '#ffffff'; // (back to the label's white after the knob's blue)
         right = x0 - 24;
+      } else if (item.meter) {
+        // a readout's bar: a slider's track, filled to the value as eased (no knob)
+        const { x0, x1 } = sliderTrack(r);
+        const value = clamp(meters.current.get(item.id) ?? item.meter.value, 0, 1);
+        const ty = r.y + r.h / 2;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 10;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.beginPath();
+        ctx.moveTo(x0, ty);
+        ctx.lineTo(x1, ty);
+        ctx.stroke();
+        if (value > 0.005) {
+          ctx.strokeStyle = item.warn ? '#ff5a5a' : SLIDER_BLUE;
+          ctx.beginPath();
+          ctx.moveTo(x0, ty);
+          ctx.lineTo(x0 + value * (x1 - x0), ty);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#ffffff';
+        right = x0 - 24;
       }
       const list = item.group ?? item.dropdown;
       if (list) {
@@ -533,7 +631,7 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
       }
     }
     texture.needsUpdate = true;
-  }, [canvas, texture, width, height, rects, open, title, status, hovered, iconsLoaded, scrollTop, scrollMax, bar, viewTop, viewBottom, corner?.label]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [canvas, texture, width, height, rects, open, title, status, hovered, iconsLoaded, meterTick, scrollTop, scrollMax, bar, viewTop, viewBottom, corner?.label]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** The control at canvas px (px, py): the gear, a scroll control, or a setting or choice in view. */
   const controlAt = (px, py) => {

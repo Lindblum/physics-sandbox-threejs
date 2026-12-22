@@ -12,10 +12,10 @@ import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
 import { XRPanel } from './XRMenuPanel.jsx';
 import { Probes, useControllerGrips } from './Grab.jsx';
-import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS } from './menu.js';
+import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS, TOOL_PREFIX } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
-import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
+import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, flashLocked, isFlashing, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
 import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, shapedShape, wireAt, wireOf } from './shapes.js';
 import { surfaceNow } from './Cloth.jsx';
 import { AxisGizmo, Stretcher, axisLock, gizmoMode, modeLabel } from './Gizmo.jsx';
@@ -25,7 +25,7 @@ import { Fluids } from './Fluids.jsx';
 import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
 import { SideBySide, sbsEyes } from './SideBySide.jsx';
-import { GamepadControls, focusMenu, look, placeSize, turnHeld } from './Gamepad.jsx';
+import { GamepadControls, focusMenu, look, orbitAbout, placeSize, selectedCentre, turnHeld } from './Gamepad.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { getLastInput } from './controlsGuide.js';
@@ -700,7 +700,7 @@ const clipOf = (def) => ({
 
 /**
  * Something `spec` describes, made at `position`, turned by `quaternion` (Physics.jsx makeBody; a liquid, sand or cloth a pour of grains).
- * `allowed`: Physics' Allow toggles, which Random keeps to.
+ * `allowed`: Scene's Allow toggles, which Random keeps to.
  */
 function made(spec, position, quaternion, allowed) {
   const id = spec.material === 'random' ? randomMaterial(allowed).id : spec.material;
@@ -715,8 +715,8 @@ function made(spec, position, quaternion, allowed) {
 /**
  * The tools on the objects and the disc. Select: press on an object to pick it
  * up; it follows the pointer at the distance it was taken from (the mouse
- * wheel moves it nearer or further), and let go it's thrown. The middle
- * button does the same with any tool, as a controller's grip does. Select's
+ * wheel moves it nearer or further), and let go it's thrown (a controller's
+ * grip does the same with any tool; the mouse's middle button pans). Select's
  * press also selects it (`setSelected(id)`; a click on the disc, none): its
  * frame shows, to stretch it by (see Gizmo.jsx). Copy: a click on an
  * object takes it (`setClip`); Delete: takes it away. Add Object, and Paste:
@@ -787,17 +787,6 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
       } else if (e.internalPointer || (e.delta ?? 0) <= CLICK_SLOP) setSelected(null); // (the disc: none selected)
     }
     if (!toolPointer(e) || (!e.internalPointer && (e.delta ?? 0) > CLICK_SLOP) || holds.resizing || tool === 'select') return;
-    if (tool === 'copy' || tool === 'delete' || tool === 'color' || tool === 'setMaterial') {
-      if (id == null) return;
-      e.stopPropagation();
-      const def = registry.get(id)?.def ?? bodies.find((b) => b.id === id);
-      if (!def) return;
-      if (tool === 'delete') remove(id);
-      else if (tool === 'color') paint(id);
-      else if (tool === 'setMaterial') rematerial(id);
-      else setClip(clipOf(def)); // (and Paste taken up: see App.jsx)
-      return;
-    }
     if (!spec || !e.point) return;
     // (in XR the triggers place them, at their wireframes)
     if (e.internalPointer && xrPlaces) return;
@@ -816,14 +805,28 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
         if (attach.now()) playTick();
         return;
       }
-      // Select's left button (right: turns it), a controller's trigger, or with any tool the middle button (the mouse's grip)
+      // Select's left button (right: turns it), or a controller's trigger (the middle button pans)
       const button = e.button ?? 0;
       const turn = tool === 'select' && button === 2 && !e.internalPointer;
-      if (!((tool === 'select' && button === 0) || turn || (button === 1 && !e.internalPointer))) return;
+      if (!((tool === 'select' && button === 0) || turn)) return;
       if (!toolPointer(e) || drag.current || holds.resizing) return;
       if (e.intersections?.some((hit) => hit.object.userData.gizmo && hit.distance <= e.distance)) return; // (a stretching cube in front of it: that, not the object; see Gizmo.jsx. One behind it is hidden, so the object)
       e.stopPropagation();
-      if (!holds.take(id, DRAG)) return;
+      if (!holds.take(id, DRAG)) {
+        // (Movable: Off: dragged past a click's slop, its outline flashes red; a click still selects it)
+        if (registry.get(id)?.def.movable === false && e.nativeEvent) {
+          const x0 = e.nativeEvent.clientX;
+          const y0 = e.nativeEvent.clientY;
+          const onMove = (m) => {
+            if (Math.hypot(m.clientX - x0, m.clientY - y0) <= CLICK_SLOP) return;
+            flashLocked(id);
+            window.removeEventListener('pointermove', onMove);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', () => window.removeEventListener('pointermove', onMove), { once: true });
+        }
+        return;
+      }
       const position = registry.get(id).mesh.current.getWorldPosition(new THREE.Vector3());
       drag.current = turn
         ? { id, pointerId: e.pointerId, turn: true, x: e.nativeEvent?.clientX ?? 0, y: e.nativeEvent?.clientY ?? 0 }
@@ -1028,6 +1031,7 @@ function HoverOutline({ registry, aimed, selected, holds, warn = false, color = 
       hangRims(rims.current, meshes, rim);
       return;
     }
+    fat.line.material.color.set(isFlashing(object.id) ? LOCKED_RED : hue); // (Movable: Off, tried: a moment red)
     mesh.updateWorldMatrix(true, false);
     wireAt(geometry, object.entry.def.shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(mesh.matrixWorld).invert()));
     fat.update(geometry, mesh.matrixWorld, size);
@@ -1236,30 +1240,54 @@ const MOUSE_LOOK = Math.PI; // radians turned for a drag the canvas's height
  * does: the view turned where it stands (the point looked at swung round the camera), not orbited round
  * what it looks at. Across: about the world's up; up / down: tipped, no further than straight up or down.
  * Inverted from the stick: dragging right turns left, dragging up looks down (the world pulled round with the mouse).
+ * An object selected (`selected`, rigid in `registry` or a pour): the left drag, begun off any object (`pointed`: the
+ * pointers over one), orbits the view round its middle, the camera and the point it looks at swung round it together
+ * (dragging right swings the world right with it).
  */
-function MouseLook() {
+const _pivot = new THREE.Vector3();
+
+function MouseLook({ selected, registry, pointed }) {
+  const sel = useRef();
+  sel.current = { selected, registry };
   const controls = useThree((s) => s.controls);
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   useEffect(() => {
     if (!controls) return;
     const canvas = gl.domElement;
-    let last = null;
+    let last = null; // the right drag
+    let orbit = null; // the left drag, off any object
     const onDown = (e) => {
       if (e.button === 2) last = { x: e.clientX, y: e.clientY };
+      if (e.button === 0 && !pointed.has(e.pointerId)) orbit = { x: e.clientX, y: e.clientY };
     };
     const onMove = (e) => {
+      const k = MOUSE_LOOK / Math.max(1, canvas.clientHeight);
+      if (orbit) {
+        const dx = e.clientX - orbit.x;
+        const dy = e.clientY - orbit.y;
+        orbit = { x: e.clientX, y: e.clientY };
+        const pivot = controls.enabled && (dx || dy) ? selectedCentre(sel.current.selected, sel.current.registry, _pivot) : null;
+        if (pivot) {
+          orbitAbout(camera, controls, pivot, -dx * k, dy * k); // (the world dragged round it, as grabbed)
+          controls.update();
+        }
+      }
       if (!last) return;
       const dx = e.clientX - last.x;
       const dy = e.clientY - last.y;
       last = { x: e.clientX, y: e.clientY };
       if (!controls.enabled || (!dx && !dy)) return; // (an object's being turned instead)
-      const k = MOUSE_LOOK / Math.max(1, canvas.clientHeight);
-      look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
+      if (e.shiftKey) {
+        // Shift: orbit round the selected object, or the scene's origin with nothing selected
+        const pivot = selectedCentre(sel.current.selected, sel.current.registry, _pivot) ?? _pivot.set(0, 0, 0);
+        orbitAbout(camera, controls, pivot, -dx * k, dy * k);
+      } else look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
       controls.update();
     };
     const onUp = (e) => {
       if (e.button === 2) last = null;
+      if (e.button === 0) orbit = null;
     };
     canvas.addEventListener('pointerdown', onDown);
     window.addEventListener('pointermove', onMove);
@@ -1269,10 +1297,11 @@ function MouseLook() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [controls, camera, gl]);
+  }, [controls, camera, gl, pointed]);
   return null;
 }
 
+const LOCKED_RED = '#ff4040'; // a Movable: Off object's outline, a moment, when something tries to move it
 const OUTLINE = { color: '#ffd400', px: 3 }; // the selected object's outline: solid yellow, this many pixels wide
 
 /**
@@ -1295,6 +1324,7 @@ function SelectedOutline({ registry, id, bodies }) {
     const mesh = registry.get(id)?.mesh.current;
     fat.line.visible = Boolean(mesh && shape);
     if (!fat.line.visible) return;
+    fat.line.material.color.set(isFlashing(id) ? LOCKED_RED : OUTLINE.color); // (Movable: Off, tried: a moment red)
     mesh.updateWorldMatrix(true, false);
     wireAt(geometry, shape, camera.getWorldPosition(_eye).applyMatrix4(_inverse.copy(mesh.matrixWorld).invert()));
     fat.update(geometry, mesh.matrixWorld, size);
@@ -1505,7 +1535,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       if (immersive) return;
       if (e.code === 'KeyV') {
         e.preventDefault();
-        if (state.clip) onSelect(`${PICK_PREFIX}tool:${TOOLS.findIndex((t) => t.value === 'paste')}`); // (held back while the load's heavy: refused)
+        if (state.clip) onSelect(`${TOOL_PREFIX}paste`); // (held back while the load's heavy: refused)
         return;
       }
       let id = selected != null && (registry.has(selected) || pours.has(selected)) ? selected : null;
@@ -1529,7 +1559,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   // the Transform context menu (transformMenu.js): opened for object `id` (rigid; Select taken up, it selected), its choices
   const openTransform = (id) => {
     if (id == null || !(registry.has(id) || pours.has(id)) || registry.get(id)?.def.platform) return false; // (not the platform) // (soft bodies, cloth, grains too: Gravity only, no frame)
-    if (state.tool !== 'select') onSelect(`${PICK_PREFIX}tool:${TOOLS.findIndex((t) => t.value === 'select')}`);
+    if (state.tool !== 'select') onSelect(`${TOOL_PREFIX}select`);
     setSelected(id);
     openTransformMenu(id);
     return true;
@@ -1638,6 +1668,10 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     if (immersive) return;
     const canvas = glForMenu.domElement;
     let down = null;
+    let wasOpen = false; // the Object menu open as the button went down (a press outside it closes it: App.jsx)
+    const onFirst = (e) => {
+      if (e.button === 2) wasOpen = getTransformMenu() != null; // (window, capture: before anything closes it)
+    };
     const onDown = (e) => {
       if (e.button === 2) down = { x: e.clientX, y: e.clientY };
     };
@@ -1647,13 +1681,18 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       down = null;
       if (moved > CLICK_SLOP) return;
       const { open, selected } = rightClick.current;
-      if (open(pointed.get(e.pointerId) ?? selected)) focusMenu('transform', TRANSFORM.close);
+      const on = pointed.get(e.pointerId);
+      // (the menu open, a right click off any object only closes it: not opened again for the one selected)
+      if (wasOpen && on == null) return;
+      if (open(on ?? selected)) focusMenu('transform', TRANSFORM.close);
     };
     const noMenu = (e) => e.preventDefault(); // (not the browser's own)
+    window.addEventListener('pointerdown', onFirst, true);
     canvas.addEventListener('pointerdown', onDown);
     window.addEventListener('pointerup', onUp);
     canvas.addEventListener('contextmenu', noMenu);
     return () => {
+      window.removeEventListener('pointerdown', onFirst, true);
       canvas.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointerup', onUp);
       canvas.removeEventListener('contextmenu', noMenu);
@@ -1704,7 +1743,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     setBodies((list) => list.map((b) => (b.id === id ? next : b)));
     return next;
   };
-  if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial }; // (for tests)
+  if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial, registry, holds }; // (for tests)
   const [handlers, , click] = useTools({
     remove,
     paint,
@@ -1782,8 +1821,8 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
           resolution={state.liquidDetail}
           grainDetail={state.grainDetail}
           clothDetail={state.clothDetail}
-          // (picked up by Select's left button, or the middle one, turned by its right; their labels, pointed at)
-          grabs={(e) => !e.internalPointer && ((state.tool === 'select' && (e.button === 0 || e.button === 2)) || e.button === 1)}
+          // (picked up by Select's left button, turned by its right; their labels, pointed at)
+          grabs={(e) => !e.internalPointer && state.tool === 'select' && (e.button === 0 || e.button === 2)}
           pointed={pointed}
         />
       </Physics>
@@ -1794,12 +1833,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       {state.tool === 'select' && selected != null && selected !== attaching && <SelectedOutline registry={registry} id={selected} bodies={bodies} />}
       {state.tool === 'select' && selected != null && !registry.has(selected) && <SelectedRim id={selected} />}
       {/* (mounted in XR too: it keeps the probes' ripples moving) */}
-      <Reticle show={!immersive && ['select', 'copy', 'delete', 'color', 'setMaterial'].includes(state.tool)} surfaces={surfaces} aimed={aimed} tint={state.tool === 'color' ? state.paintColor : state.tool === 'delete' ? DELETE_RED : null} />
       {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} platform={false} />}
-      {state.tool === 'setMaterial' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
-      {state.tool === 'copy' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} />}
-      {state.tool === 'delete' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} warn />}
-      {state.tool === 'color' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} color={state.paintColor} />}
       {inSession && <ChestLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
       {transform && !immersive && <TransformPlacement registry={registry} id={getTransformMenu()} />}
       {transform && inSession && <TransformXRPlacement registry={registry} id={getTransformMenu()} groupRef={transformPanelRef} />}
@@ -1829,6 +1863,8 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
           if (def) setClip(clipOf(def));
         }}
       />
+      {/* (after GamepadControls: aimed where the gyro or stick turned the view this frame, not the last) */}
+      <Reticle show={!immersive && state.tool === 'select'} surfaces={surfaces} targetable={(mesh) => !objectOf(mesh, registry)?.entry?.def.platform} aimed={aimed} tint={null} />
       <HoverUpdate pointed={pointed} />
       {state.grid && <Grid />}
       {state.collisionMesh && <CollisionMesh registry={registry} />}
@@ -1868,10 +1904,10 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
         <CardboardRig split={state.stereo} />
       ) : (
         <IfInSessionMode deny={['immersive-vr', 'immersive-ar']}>
-          {/* (the middle button grabs objects, so it doesn't dolly: the wheel does) */}
-          <OrbitControls makeDefault target={LOOK_AT} enableDamping minDistance={0.3} maxDistance={20} mouseButtons={{ LEFT: THREE.MOUSE.PAN, RIGHT: null }} />
+          {/* (the middle button pans, the wheel zooms; the left and right are the tools') */}
+          <OrbitControls makeDefault target={LOOK_AT} enableDamping minDistance={0.3} maxDistance={20} mouseButtons={{ LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }} />
           <SmoothWheelZoom />
-          <MouseLook />
+          <MouseLook selected={selected} registry={registry} pointed={pointed} />
         </IfInSessionMode>
       )}
     </>

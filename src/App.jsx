@@ -1,5 +1,5 @@
 import { attachingId } from './Attach.jsx';
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Canvas } from '@react-three/fiber';
 import { XR, createXRStore, useXRSessionModeSupported } from '@react-three/xr';
@@ -14,7 +14,7 @@ import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory,
 import { openScene, saveScene } from './sceneFile.js';
 import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
 import { gyroName, gyroSupported, requestGyro, restoreGyro, subscribeGyro } from './gyro.js';
-import { focusMenu, gyroUse } from './Gamepad.jsx';
+import { gyroUse } from './Gamepad.jsx';
 import { axisSpace, modeLabel } from './Gizmo.jsx';
 import { getMenuFocus, subscribeMenuFocus } from './menuFocus.js';
 import { ColorPicker, cancelPicker, openPicker } from './ColorPicker.jsx';
@@ -31,6 +31,13 @@ import {
   MATERIAL_CHOICES,
   SCALE_RESET,
   TOOLS,
+  TOOL_PREFIX,
+  FLOW_ROOT,
+  ADD_OBJECT,
+  allItems,
+  flowLabels,
+  listOf,
+  toolRefused,
   MODELS,
   IMPORT_MODEL,
   PAINT_COLOR,
@@ -60,7 +67,6 @@ import {
   possibleSliderNames,
   settingItems,
   transformPanel,
-  materialListOf,
   slideEndId,
   slideId,
   snapToSlider,
@@ -178,7 +184,7 @@ function loadEffects() {
     liquidSurfaces: flag('liquidSurfaces', true),
     grid: flag('grid', false),
     collisionMesh: flag('collisionMesh', false),
-    globalAxes: flag('globalAxes', false), // (Physics → Transform Axes: Global)
+    globalAxes: flag('globalAxes', false), // (Scene → Transform Axes: Global)
     particles: saved.particles === 'low' ? 'low' : 'high',
   };
 }
@@ -209,7 +215,7 @@ function loadControls() {
   return { gyroTurning: saved.gyroTurning === true, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, saved.gyroSensitivity) };
 }
 
-/** Physics' Allow toggles, as last left: { soft, jiggle, fluid, cloth, grains, particle }, each on unless switched off. */
+/** Scene's Allow toggles, as last left: { soft, jiggle, fluid, cloth, grains, particle }, each on unless switched off. */
 function loadAllowed() {
   let saved = {};
   try {
@@ -267,7 +273,7 @@ function loadTools() {
     model: MODELS.some((m) => m.value === saved.model) || /^imported-/.test(saved.model ?? '') ? saved.model : MODELS.some((m) => m.value === saved.tool) ? saved.tool : MODELS[0].value,
     material: MATERIAL_CHOICES.some((m) => m.value === saved.material) ? saved.material : 'random',
     paintColor: /^#[0-9a-f]{6}$/.test(saved.paintColor ?? '') ? saved.paintColor : PAINT_COLOR,
-    open: saved.open !== false,
+    open: false, // (closed as the page starts: it's open only while it has the focus)
   };
 }
 
@@ -287,7 +293,7 @@ function loadAccessibility() {
 }
 
 function useViewerState() {
-  // Physics' Allow toggles; a kind switched off is never in `bodies` (taken out however they come: made, pasted, opened, reset)
+  // Scene's Allow toggles; a kind switched off is never in `bodies` (taken out however they come: made, pasted, opened, reset)
   const [allowed, setAllowed] = useState(loadAllowed);
   const allowedRef = useRef(allowed);
   allowedRef.current = allowed;
@@ -339,7 +345,7 @@ function useViewerState() {
       // (not remembered)
     }
   }, [effects]);
-  const [detail, setDetail] = useState(loadDetail); // Physics' and Display's resolutions (see loadDetail)
+  const [detail, setDetail] = useState(loadDetail); // Scene's and Display's resolutions (see loadDetail)
   useEffect(() => {
     try {
       localStorage.setItem(DETAIL_KEY, JSON.stringify(detail));
@@ -505,15 +511,15 @@ function useViewerState() {
       },
       // one group open at a time, and one dropdown in each: opening one closes the others beside it
       // (`items`: the panel's, to find them); a group closed takes its open dropdowns with it
+      // (at any level: a group inside a group, the Edit panel's Add Object's Model and Material, beside its own siblings)
       toggleGroup: (id, items) => {
-        const groups = items.filter((item) => item.group);
+        const groups = (listOf(items, id) ?? items).filter((item) => item.group);
         setGroups(toggleAlone(id, groups.map((g) => g.id)));
         const hidden = settingItems(groups.filter((g) => g.id !== id)).map((item) => item.id);
         setDropdowns((list) => list.filter((x) => !hidden.includes(x)));
       },
       toggleDropdown: (id, items) => {
-        const home = items.find((item) => item.group && settingItems([item]).some((s) => s.id === id));
-        const siblings = settingItems(home ? [home] : items.filter((item) => !item.group)).filter((item) => item.dropdown).map((item) => item.id);
+        const siblings = (listOf(items, id) ?? items).filter((item) => item.dropdown).map((item) => item.id);
         setDropdowns(toggleAlone(id, siblings));
       },
       closeDropdown: (id) => setDropdowns((list) => list.filter((x) => x !== id)),
@@ -582,7 +588,6 @@ function useKeyboard(actions) {
   useEffect(() => {
     const keymap = {
       // 1 to 5: the tools in order
-      ...Object.fromEntries(TOOLS.slice(0, 10).map((t, i) => [`Digit${(i + 1) % 10}`, () => actions.setTool(t.value)])),
       'Shift+KeyG': actions.toggleGravity, // (G alone: the selected object's Grab handles, Gizmo.jsx)
       'Shift+KeyA': () => actions.toggleEffect('globalAxes'), // Transform Axes: Local / Global
       KeyP: actions.togglePause,
@@ -635,11 +640,63 @@ function Label({ text }) {
   );
 }
 
-function MenuButtons({ items, labels, sliderNames = [], halfNames = [], onSelect }) {
+/**
+ * A `flow` panel's column widths, as CSS variables on its list (`ref`): --menu-col, its widest button as it would be
+ * on its own, and --opt-col, its widest dropdown choice; its lists then fit as many of each across as their width
+ * holds (styles.css `.menu-items.flow`). Measured from `measure`, an unseen copy of every label at its own width.
+ */
+function useFlowColumns(ref, measure, on) {
+  useLayoutEffect(() => {
+    const list = ref.current;
+    const copy = measure.current;
+    if (!on || !list || !copy) return;
+    const update = () => {
+      const buttons = copy.querySelector('.menu-measure-buttons');
+      const choices = copy.querySelector('.menu-measure-choices');
+      list.style.setProperty('--menu-col', `${Math.ceil(buttons?.offsetWidth ?? 0)}px`);
+      list.style.setProperty('--opt-col', `${Math.ceil(choices?.offsetWidth ?? 0)}px`);
+    };
+    update();
+    const watch = new ResizeObserver(update); // (Text Size changed, or the labels)
+    watch.observe(copy.firstElementChild);
+    return () => watch.disconnect();
+  });
+}
+
+function MenuButtons({ items, labels, sliderNames = [], halfNames = [], onSelect, flow = false }) {
   const isHalf = (label) => halfNames.includes(splitLabel(label).name);
+  const list = useRef(null);
+  const measure = useRef(null);
+  useFlowColumns(list, measure, flow);
+  const choices = settingItems(items).flatMap((item) => (item.dropdown?.options ?? []).filter((option) => !option.remove));
   return (
-    <div className="menu-items">
+    <div className={`menu-items${flow ? ' flow' : ''}`} ref={list} data-flow={flow ? FLOW_ROOT : undefined}>
       <MenuList items={items} onSelect={onSelect} />
+      {flow && (
+        // (unseen, out of the layout: every label and choice at its own width, for useFlowColumns)
+        <div className="menu-measure" ref={measure} aria-hidden="true">
+          <div className="menu-measure-in">
+            <div className="menu-measure-buttons">
+              {flowLabels(labels, items).filter((label) => !isHalf(label)).map((label) => (
+                <div key={label} className="menu-btn">
+                  <Icon name="shape" />
+                  <Label text={label} />
+                  <Icon name="dropdown" />
+                </div>
+              ))}
+            </div>
+            <div className="menu-measure-choices">
+              {choices.map((option) => (
+                <div key={option.id} className="menu-option">
+                  {option.icon && <Icon name={option.icon} />}
+                  <span className="option-label">{option.label}</span>
+                  <Icon name="check" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {/* invisible, zero-height copies of every possible label and dropdown
           choice, indented like the settings in a group: they set the panel's width */}
       <div className="menu-sizer menu-group" aria-hidden="true">
@@ -701,11 +758,16 @@ function MenuList({ items, onSelect }) {
 function menuEntry(item, onSelect) {
   const open = (item.group ?? item.dropdown)?.open;
   if (item.readout)
-    // a value to read, not to press (Physics → Load)
+    // a value to read, not to press (Performance → Load), with a bar if it's a share (a slider's track, its width CSS-eased between updates)
     return (
-      <div key={item.id} className={`menu-btn menu-readout${item.warn ? ' warn' : ''}`} title={item.title} data-menu-id={item.id}>
+      <div key={item.id} className={`menu-btn menu-readout${item.meter ? ' menu-slider' : ''}${item.warn ? ' warn' : ''}`} title={item.title} data-menu-id={item.id}>
         <Icon name={item.icon} />
         <Label text={item.label} />
+        {item.meter && (
+          <span className="menu-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.meter.value * 100)}>
+            <span style={{ width: `${(item.meter.value * 100).toFixed(1)}%` }} />
+          </span>
+        )}
       </div>
     );
   if (item.color) {
@@ -755,14 +817,14 @@ function menuEntry(item, onSelect) {
         {(item.group || item.dropdown) && <Icon name={open ? 'dropdownOpen' : 'dropdown'} />}
       </button>
       {item.group?.open && (
-        <div className="menu-group">
+        <div className="menu-group" data-flow={item.id}>
           <MenuList items={item.group.items} onSelect={onSelect} />
           {/* Controls: a drawing of what the input last touched does (controlsGuide.js) */}
           {item.group.guide && <div className="controls-guide" dangerouslySetInnerHTML={{ __html: item.group.guide.svg }} />}
         </div>
       )}
       {item.dropdown?.open && (
-        <div className="menu-options" role="listbox">
+        <div className="menu-options" role="listbox" data-flow={item.id}>
           {item.dropdown.options.map((option) => {
             const button = (
               <button
@@ -1038,6 +1100,7 @@ function ActiveLabel({ tool, sbs }) {
  * frame, `.hud-context`). Escape or a press outside it closes it.
  */
 function TransformMenu({ panel, onSelect, sbs }) {
+  const [size, setSize] = usePanelSize('transform'); // (its bottom-right corner resizes it, remembered)
   useEffect(() => {
     const onDown = (e) => {
       if (!(e.target instanceof Element) || !e.target.closest('.hud-context')) closeTransformMenu();
@@ -1058,7 +1121,7 @@ function TransformMenu({ panel, onSelect, sbs }) {
   }, []);
   const menu = (
     <div className="hud-stack hud-context" style={{ visibility: 'hidden' }}>
-      <Panel panel={panel} onSelect={onSelect} />
+      <Panel panel={panel} onSelect={onSelect} size={size} onResize={setSize} stretch={sbs === 'half' ? 2 : 1} />
     </div>
   );
   if (!sbs) return menu;
@@ -1112,7 +1175,7 @@ function Panel({ panel, onSelect, error, size, onResize, stretch, right }) {
 
       <div className="hud-body">
         {panel.status && <p className="stats">{panel.status}</p>}
-        <MenuButtons items={panel.items} labels={panel.labels} sliderNames={panel.sliderNames} halfNames={panel.halfNames} onSelect={onSelect} />
+        <MenuButtons items={panel.items} labels={panel.labels} sliderNames={panel.sliderNames} halfNames={panel.halfNames} onSelect={onSelect} flow={panel.flow} />
         {error && (
           <p className="note error" role="alert">
             {error}
@@ -1148,7 +1211,7 @@ export default function App() {
   const headset = useMemo(isHeadsetBrowser, []);
   const sessionActive = useSyncExternalStore(store.subscribe, getSessionActive);
   const input = useSyncExternalStore(subscribeLastInput, getLastInput); // (the input last touched: Options → Controls shows it)
-  // Controls → Gyro Turning: the pad picked before is found again by itself; Find Gyro Controller picks one (gyro.js)
+  // Controls → Gyro Turning: the pad picked before is found again by itself; Gyro Controller picks one (gyro.js)
   const gyro = useSyncExternalStore(subscribeGyro, gyroName);
   const [gyroStatus, setGyroStatus] = useState(null);
   useEffect(() => {
@@ -1165,10 +1228,10 @@ export default function App() {
   const views = useMemo(() => availableViews({ phone, headset, xrSupported }), [phone, headset, xrSupported]);
   // derived from the session, so the panel can never disagree with what is showing
   const view = inXR ? (phone ? (viewerState.stereo ? 'phoneViewer' : 'phoneAR') : 'hmd') : viewerState.screenView;
-  // the load (perf.js): Physics → Load shows it; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
+  // the load (perf.js): Performance → Load shows it; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
   useEffect(startPerf, []);
   setPerfVSync(viewerState.vsync);
-  setPerfWatched(viewerState.groups.includes('physics'));
+  setPerfWatched(viewerState.groups.includes('performance'));
   const perf = useSyncExternalStore(subscribePerf, getPerf);
   const state = { ...viewerState, view, ...history, load: perf.load, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
   const passthroughAvailable = Boolean(support.ar) || phone;
@@ -1297,16 +1360,7 @@ export default function App() {
   gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
   gyroUse.sensitivity = state.gyroSensitivity;
   const tools = toolsPanel({ ...state, inXR });
-  // Set Material just taken up: the controls' focus on the material chosen, once its list is open
-  const seekMaterial = useRef(false);
   const pickerFor = useRef(null); // the colour picker opened by the Object menu's Color: that object's id (else the Color tool's)
-  useEffect(() => {
-    if (!seekMaterial.current) return;
-    seekMaterial.current = false;
-    const material = tools.items.find((item) => item.id === 'material')?.group;
-    const chosen = material?.items.flatMap((item) => (item.dropdown?.open ? item.dropdown.options : [])).find((o) => o.selected);
-    focusMenu('tools', chosen?.id ?? MATERIAL_RANDOM, 'setMaterial');
-  });
   // the colour picker closes with the Color tool put down, or in XR
   useEffect(() => {
     if (state.tool !== 'color' || inXR) cancelPicker();
@@ -1315,7 +1369,7 @@ export default function App() {
     const slide = parseSlide(id);
     // every button and choice clicks (as in grid-game-threejs); a slider's drag and release don't
     if (!slide && !parseSlideEnd(id) && !parseColor(id)) playTick();
-    if (transform && transform.items.find((item) => item.id === id)?.group) actions.toggleGroup(id, transform.items); // (its Material)
+    if (transform && allItems(transform.items).find((item) => item.id === id)?.group) actions.toggleGroup(id, transform.items); // (its Material)
     else if (transform && settingItems(transform.items).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id, transform.items);
     else if (transform && id.startsWith(PICK_PREFIX) && pickedChoice(transform.items, id)) {
       // a material picked in the Object menu's Material: the object made of it (Scene's)
@@ -1335,7 +1389,11 @@ export default function App() {
     else if (id === 'paintColor') !inXR && ((pickerFor.current = null), openPicker(state.paintColor));
     else if (parseSlideEnd(id) === 'textSize') actions.commitTextSize();
     else if (parseSlideEnd(id) === 'xrResolution') setRestartWanted(true); // (let go: the new resolution takes a new session)
-    else if (id.startsWith(PICK_PREFIX)) {
+    else if (id.startsWith(TOOL_PREFIX)) {
+      // a tool taken up by name (Ctrl+V's Paste, the Object menu's Select), unless it can't be now
+      const value = id.slice(TOOL_PREFIX.length);
+      if (TOOLS.some((t) => t.value === value) && !toolRefused(state, value)) choose('tool', value);
+    } else if (id.startsWith(PICK_PREFIX)) {
       // a choice from an open dropdown's list, which then closes
       const choice = pickedChoice(items, id) ?? pickedChoice(tools.items, id);
       if (!choice) return;
@@ -1348,7 +1406,11 @@ export default function App() {
       else selectView('hmd');
     }
     else if (items.find((item) => item.id === id)?.group) actions.toggleGroup(id, items);
-    else if (tools.items.find((item) => item.id === id)?.group) actions.toggleGroup(id, tools.items);
+    else if (allItems(tools.items).find((item) => item.id === id)?.group) {
+      // (Add Object opened: Add Object taken up, to click where one goes; closed again, back to Select)
+      if (id === ADD_OBJECT) actions.setTool(tools.items.find((item) => item.id === id).group.open ? 'select' : 'add');
+      actions.toggleGroup(id, tools.items);
+    }
     else if (id === IMPORT_MODEL) importFile();
     else if (id === MATERIAL_RANDOM) actions.setMaterial('random');
     else if (settingItems([...items, ...tools.items]).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id, [...items, ...tools.items]);
@@ -1356,6 +1418,10 @@ export default function App() {
     else if (ALLOW.some((a) => a.id === id)) actions.toggleAllowed(ALLOW.find((a) => a.id === id).kind);
     else if (id === 'simulation') actions.togglePause();
     else if (id === 'reset') actions.resetBodies();
+    else if (id === 'clear') {
+      record();
+      actions.setBodies(state.bodies.filter((b) => b.platform)); // (the platform kept as it is)
+    }
     else if (id === 'undo') undo();
     else if (id === 'redo') redo();
     else if (id === 'new') {
@@ -1427,15 +1493,6 @@ export default function App() {
   const choose = (id, value) => {
     if (id === 'tool') {
       actions.setTool(value);
-      // Color taken up, windowed: its colour picker opens
-      if (value === 'color' && !inXR) (pickerFor.current = null), openPicker(state.paintColor);
-      // Set Material taken up: the Edit panel's Material opened at the material chosen, the controls' focus on it
-      if (value === 'setMaterial') {
-        if (!tools.open) actions.toggleTools();
-        const list = state.material === 'random' ? null : MATERIAL_LISTS.find((l) => MATERIAL_CHOICES.some((c) => c.value === state.material && c.material && materialListOf(c.material) === l.id))?.id;
-        actions.openMaterial(list, tools.items);
-        seekMaterial.current = true;
-      }
     }
     else if (MODEL_LISTS.some((list) => list.id === id)) actions.setModel(value);
     else if (id === 'material' || MATERIAL_LISTS.some((list) => list.id === id)) actions.setMaterial(value);

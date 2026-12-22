@@ -6,6 +6,7 @@ import picture from 'lineicons/assets/svgs/regular/gallery.svg?raw';
 import eye from 'lineicons/assets/svgs/regular/eye.svg?raw';
 import gear from 'lineicons/assets/svgs/regular/gear-1.svg?raw';
 import rotate from 'lineicons/assets/svgs/regular/refresh-circle-1-clockwise.svg?raw';
+import eraser from 'lineicons/assets/svgs/regular/eraser-1.svg?raw';
 import pause from 'lineicons/assets/svgs/regular/pause.svg?raw';
 import diamond from 'lineicons/assets/svgs/regular/diamonds-1.svg?raw';
 import chevronDown from 'lineicons/assets/svgs/regular/chevron-down.svg?raw';
@@ -15,9 +16,6 @@ import gamepad from 'lineicons/assets/svgs/regular/game-pad-modern-1.svg?raw';
 import play from 'lineicons/assets/svgs/regular/play.svg?raw';
 import selectCursor from 'lineicons/assets/svgs/regular/select-cursor-1.svg?raw';
 import arrowDown from 'lineicons/assets/svgs/regular/arrow-downward.svg?raw';
-import floppy from 'lineicons/assets/svgs/regular/floppy-disk-1.svg?raw';
-import folder from 'lineicons/assets/svgs/regular/folder-1.svg?raw';
-import filePlus from 'lineicons/assets/svgs/regular/file-plus-circle.svg?raw';
 import volume from 'lineicons/assets/svgs/regular/volume-high.svg?raw';
 import volumeMute from 'lineicons/assets/svgs/regular/volume-mute.svg?raw';
 import bulb from 'lineicons/assets/svgs/regular/bulb-2.svg?raw';
@@ -227,6 +225,7 @@ const GEM = 'M7.87 5.81 16.13 5.81 19.02 9.52 12 19.02 4.98 9.52Z';
 const refractionOn = drawn(`${GEM}M2.92 9.11 7.87 11.17 16.13 14.48 21.08 19.43`);
 const refractionOff = drawn(`${GEM}M2.92 9.11 21.08 16.54`);
 // Physics: an atom, three orbits round a nucleus
+const scene = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><ellipse cx="12" cy="18" rx="10" ry="3.5"/><path d="M3.5 16V10h6v6"/><path d="M3.5 10L6 7.5h6L9.5 10M12 7.5v6L9.5 16"/><circle cx="17" cy="12.5" r="2.7"/></g></svg>`; // Scene group: a cube and a ball on the platform
 const physics = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g stroke="currentColor" stroke-width="1.5"><ellipse cx="12" cy="12" rx="10" ry="3.9"/><ellipse cx="12" cy="12" rx="10" ry="3.9" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="3.9" transform="rotate(-60 12 12)"/></g><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>`;
 // Soft Bodies: a blob slumped on the ground
 const soft = drawn('M4.5 17.5c-.6-4.6 2.6-9.5 7.5-9.5s8.1 4.9 7.5 9.5ZM2.75 20.25h18.5');
@@ -242,6 +241,10 @@ const grains = drawn('M2.75 19.75c2.5-4.5 5.5-7 9.25-7s6.75 2.5 9.25 7ZM12 4.5v.
 // Particles: a scatter of grains, bigger low down
 const particle = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g fill="currentColor"><circle cx="6.5" cy="17" r="2"/><circle cx="12.5" cy="18.5" r="2"/><circle cx="18" cy="16" r="2"/><circle cx="9.5" cy="12" r="1.5"/><circle cx="15.5" cy="10.5" r="1.5"/><circle cx="7" cy="6.5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="18" cy="5.5" r="1"/></g></svg>`;
 // File (as grid-game-threejs's): a page with its corner folded and two lines of text
+// File → New / Load / Save: grid-game-threejs's `new`, `load` and `save` (menuIcons.js), its 0–1 grid × 24
+const fileNew = drawn('M12 4.8v14.4M4.8 12h14.4'); // (a plus)
+const fileLoad = drawn('M2.88 6.24h6.24l1.92 1.92h9.12v2.4H2.88ZM2.88 10.56H21.6l-2.4 8.64H2.88Z'); // (an open folder)
+const fileSave = drawn('M4.32 3.84H16.8l3.36 3.36v12.96H4.32ZM7.68 3.84v4.8h7.2v-4.8M7.2 20.16v-6a.72.72 0 0 1 .72-.72h8.64a.72.72 0 0 1 .72.72v6'); // (a floppy disk)
 const file = drawn('M7.05 4.16h7.01l3.31 3.3v12.38H7.05ZM14.06 4.16v3.3h3.31M9.11 12.41h6.19M9.11 15.72h6.19');
 // Shadows: a ball and its shadow on the ground
 const shadows = drawn('M15.25 9a4.25 4.25 0 1 1-8.5 0 4.25 4.25 0 0 1 8.5 0ZM4.75 19.25c0 1 3.25 1.75 7.25 1.75s7.25-.75 7.25-1.75-3.25-1.75-7.25-1.75-7.25.75-7.25 1.75Z');
@@ -325,6 +328,8 @@ const ICONS = {
   gravityOff,
   file,
   physics,
+  scene,
+  eraser: recolour(eraser), // Scene → Clear Objects (LI eraser-1)
   particle,
   grains,
   grainsOff: struck(grains),
@@ -337,9 +342,9 @@ const ICONS = {
   fluidOff: struck(recolour(waterDrop)),
   cloth: recolour(shirt),
   clothOff: struck(recolour(shirt)),
-  newScene: recolour(filePlus),
-  save: recolour(floppy),
-  open: recolour(folder),
+  newScene: fileNew, // File → New (grid-game's `new`)
+  save: fileSave, // File → Save (grid-game's `save`)
+  open: fileLoad, // File → Load (grid-game's `load`)
   soundOn: recolour(volume),
   soundOff: recolour(volumeMute),
   material,
@@ -370,7 +375,7 @@ const ICONS = {
   controllerGuideOn,
   controllerGuideOff,
   gyroOn: gyro,
-  load: recolour(gauge), // Physics → Load (LI gauge-1)
+  load: recolour(gauge), // Performance → Load (LI gauge-1)
   grab: recolour(arrowsAll), // Transform → Grab (LI arrow-all-direction)
   scale: recolour(expandSquare), // Transform → Scale (LI expand-square-4)
   // Transform Axes: Local, a turned frame (its axes tilted with a tilted square); Global, a globe

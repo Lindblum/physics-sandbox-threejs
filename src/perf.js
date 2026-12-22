@@ -1,4 +1,4 @@
-// The load: how much of each frame's time the page's own work takes, for Physics → Load and for
+// The load: how much of each frame's time the page's own work takes, for Performance → Load and for
 // holding back new non-rigid objects (liquids, sand, cloth, soft bodies, gases) while it's heavy.
 //
 // Rapier (0.12) reports no timings, so the whole frame's JavaScript is timed instead: from R3F's
@@ -49,7 +49,7 @@ export function setPerfVSync(on) {
   vsync = on;
 }
 
-/** Physics → Load on show (its group open): every step of the load notified, not only heavy / light. */
+/** Performance → Load on show (its group open): every step of the load notified, not only heavy / light. */
 export function setPerfWatched(on) {
   watched = on;
 }

@@ -21,21 +21,26 @@ export const TOOLS_TOGGLE = 'tools:toggle';
 export const SCALE_RESET = 'scale:reset';
 
 /**
- * The tools, in the Tool dropdown: Select picks objects up; Add Object makes
- * one of the Model dropdown's shapes where you click (its wireframe showing
- * where, before); Copy takes an object (its shape, material and size), Paste
- * makes another like it, Delete takes one away; Set Color paints one the colour chosen in Edit → Color;
- * Set Material makes one again of the material chosen in Edit → Material.
+ * The tools: Select picks objects up; Add Object makes one of the Model dropdown's shapes where you click (its
+ * wireframe showing where, before). Paste (`hidden`: not in the Tool dropdown but while in hand) puts down copies of
+ * what the Object menu's Copy/Paste, Ctrl+C or Ctrl+X took. Copying, deleting, colouring and changing an object's
+ * material are the Object menu's.
  */
 export const TOOLS = [
   { value: 'select', label: 'Select', icon: 'select' },
   { value: 'add', label: 'Add Object', icon: 'add' },
-  { value: 'copy', label: 'Copy', icon: 'copy' },
-  { value: 'paste', label: 'Paste', icon: 'paste' },
-  { value: 'delete', label: 'Delete', icon: 'delete' },
-  { value: 'color', label: 'Set Color', icon: 'color' },
-  { value: 'setMaterial', label: 'Set Material', icon: 'material' },
+  { value: 'paste', label: 'Paste', icon: 'paste', hidden: true },
 ];
+/** A tool taken up by name, not from the dropdown: "tool=<value>" (Ctrl+V's Paste, the Object menu's Select). */
+export const TOOL_PREFIX = 'tool=';
+/** The Tool dropdown's choices: the tools but the hidden ones, and the one in hand. */
+/** Why tool `value` can't be taken up now, or null (Paste: nothing copied; a non-rigid one held back while the load's heavy). */
+export function toolRefused(state, value) {
+  if (value !== 'paste') return null;
+  if (!state.clip) return 'Copy an object first';
+  const held = state.clip.material !== 'random' && (state.throttled ?? []).includes(materialKind(materialById(state.clip.material)));
+  return held ? BUSY : null;
+}
 
 /** The Color tool's colour to begin with. */
 export const PAINT_COLOR = '#ff8c1a';
@@ -100,7 +105,7 @@ export const materialListOf = (m) => MATERIAL_MATCH.find((id) => MATERIAL_LISTS.
 export const MATERIAL_RANDOM = 'materialRandom'; // Edit → Material → Random: a solid or liquid at random each time
 
 /**
- * Physics' Allow toggles: the kinds of material that can cost a lot to
+ * Scene's Allow toggles: the kinds of material that can cost a lot to
  * simulate (see materials.js materialKind). Off, that kind can't be made and
  * those already made are taken away. { id: setting id, kind, label, icon }.
  */
@@ -167,7 +172,7 @@ export function viewPanel(inXR) {
  * (`remove`) to take it away), each reading "Name: Model" while the model chosen is one of its.
  * A choice's `remove`: { id, title }, a button at its right end.
  */
-const BUSY = 'Held back while the load is heavy (Physics → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
+const BUSY = 'Held back while the load is heavy (Performance → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
 
 /**
  * Edit → Material's contents, for the Edit panel (`prefix` '') or the Object menu (its own ids, so its
@@ -180,7 +185,7 @@ export function materialList(state, current, prefix = '') {
   const throttled = state.throttled ?? [];
   const materialChoice = ({ material: m, ...choice }) => {
     if (!m) return choice;
-    if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Physics → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
+    if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Scene → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
     if (throttled.includes(materialKind(m))) return { ...choice, disabled: true, warn: true, title: BUSY };
     return choice;
   };
@@ -196,8 +201,22 @@ export function materialList(state, current, prefix = '') {
   ];
 }
 
+/** Undo and Redo, side by side (nothing to undo or redo: disabled): the Edit panel's and the Object menu's first row. */
+export function undoRedo(state) {
+  return [
+    { id: 'undo', label: 'Undo', icon: 'undo', disabled: !state.canUndo, title: state.canUndo ? 'The scene back as it was before the last action (Ctrl+Z)' : 'Nothing to undo yet' },
+    { id: 'redo', label: 'Redo', icon: 'redo', disabled: !state.canRedo, title: state.canRedo ? 'The action undone, done again (Ctrl+Y)' : 'Nothing to redo' },
+  ];
+}
+
+/** The Edit panel's Add Object group: opened, it takes up Add Object, and shows Model and Material (what it makes). */
+export const ADD_OBJECT = 'addObject';
+
+/**
+ * The Edit panel: Undo, Redo, and Add Object, a group holding Model and Material. Select is the tool otherwise
+ * (Add Object closed, or the gamepad's B); Paste shows on the screen's label while it's in hand.
+ */
 export function toolsPanel(state) {
-  const tool = TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0];
   const imported = (state.imported ?? []).map((m) => ({ value: m.id, label: m.label, icon: m.icon ? `shape:${m.id}` : 'imported', // (its outline: see silhouette.js)
     remove: { id: `${UNIMPORT_PREFIX}${m.id}`, title: `Remove ${m.label} from the list (and the cache)` } }));
   const lists = {
@@ -216,31 +235,8 @@ export function toolsPanel(state) {
     }),
   ];
   const material = MATERIAL_CHOICES.find((m) => m.value === state.material) ?? MATERIAL_CHOICES[0];
-  const throttled = state.throttled ?? [];
-  const busy = BUSY;
   const materialItems = materialList(state, state.material);
-  // (Paste: nothing to paste until something's copied; a non-rigid one held back while the load's heavy)
-  const clipHeld = state.clip && state.clip.material !== 'random' && throttled.includes(materialKind(materialById(state.clip.material)));
-  const tools = TOOLS.map((t) =>
-    t.value !== 'paste' ? t : !state.clip ? { ...t, disabled: true, title: 'Copy an object first' } : clipHeld ? { ...t, disabled: true, warn: true, title: busy } : t,
-  );
-  const items = [
-    // (side by side; nothing to undo or redo: disabled)
-    { id: 'undo', label: 'Undo', icon: 'undo', half: true, disabled: !state.canUndo, title: state.canUndo ? 'The scene back as it was before the last action (Ctrl+Z)' : 'Nothing to undo yet' },
-    { id: 'redo', label: 'Redo', icon: 'redo', half: true, disabled: !state.canRedo, title: state.canRedo ? 'The action undone, done again (Ctrl+Y)' : 'Nothing to redo' },
-    { id: 'tool', label: `Tool: ${tool.label}`, icon: tool.icon, dropdown: dropdown(state, 'tool', tools, state.tool) },
-    // (the Color tool's: its colour, and a swatch opening the browser's colour picker)
-    ...(state.tool === 'color'
-      ? [
-          {
-            id: 'paintColor',
-            label: `Color: ${(state.paintColor ?? PAINT_COLOR).toUpperCase()}`,
-            icon: 'palette',
-            color: { value: state.paintColor ?? PAINT_COLOR },
-            title: state.inXR ? 'Leave XR to choose a colour' : 'The colour the Color tool paints objects',
-          },
-        ]
-      : []),
+  const addItems = [
     {
       id: 'model',
       label: `Model: ${model.label}`,
@@ -256,15 +252,27 @@ export function toolsPanel(state) {
       title: 'What Add Object makes things of',
     },
   ];
+  const items = [
+    ...undoRedo(state),
+    {
+      id: ADD_OBJECT,
+      label: 'Add Object',
+      icon: 'add',
+      group: { open: (state.groups ?? []).includes(ADD_OBJECT), items: addItems },
+      title: 'Opened, click where to put one down (the Model and Material below). Closed again, or the gamepad\'s B: back to Select',
+    },
+  ];
   return {
     id: 'tools',
+    flow: true, // (its buttons in as many columns as its width fits)
     toggle: { id: TOOLS_TOGGLE, icon: 'edit', label: state.toolsOpen ? 'Hide edit' : 'Show edit' },
     title: 'Edit',
     open: state.toolsOpen,
     items,
     labels: [
-      ...TOOLS.map((t) => `Tool: ${t.label}`),
-      'Color: #WWWWWW',
+      'Undo',
+      'Redo',
+      'Add Object',
       ...MODELS.map((m) => `Model: ${m.label}`),
       ...MODEL_LISTS.slice(0, 2).flatMap(({ id, name }) => [name, ...lists[id].map((m) => `${name}: ${m.label}`)]),
       ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`),
@@ -322,11 +330,11 @@ export function splitLabel(label) {
 
 export const PICK_PREFIX = 'pick:';
 
-/** Physics → Physics Rate: simulation steps a second (more: steadier stacks and cloth, faster things caught, slower). */
+/** Scene → Physics Rate: simulation steps a second (more: steadier stacks and cloth, faster things caught, slower). */
 export const PHYSICS_RATE = Object.freeze({ min: 30, max: 240, step: 30, default: 60 });
-/** Physics → Grain Detail: how many grains a pour of liquid or sand has, a multiplier (for those made from now on). */
+/** Scene → Grain Detail: how many grains a pour of liquid or sand has, a multiplier (for those made from now on). */
 export const GRAIN_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
-/** Physics → Cloth Detail: how fine a cloth's mesh is, a multiplier (for those made from now on). */
+/** Scene → Cloth Detail: how fine a cloth's mesh is, a multiplier (for those made from now on). */
 export const CLOTH_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
 /** Display → Liquid Surface Detail: the metaballs' grid, cells a side. */
 export const LIQUID_DETAIL = Object.freeze({ min: 24, max: 80, step: 8, default: 56 });
@@ -409,15 +417,17 @@ export function transformPanel(state, body) {
   const items = materialList(state, body.material, TRANSFORM_MATERIAL_PREFIX);
   return {
     id: 'transform',
-    toggle: { id: TRANSFORM.close, icon: 'remove', label: 'Close' },
-    title: 'Object',
+    toggle: { id: TRANSFORM.close, icon: 'edit', label: 'Close edit' },
+    title: 'Edit', // (the selected object's Edit menu: the Edit panel's, in context)
     open: true,
+    flow: true, // (its buttons in as many columns as its width fits)
     labels: [
-      'Grab', 'Scale', 'Rotate', 'Color', 'Gravity: On', 'Gravity: Off', 'Movable: On', 'Movable: Off', 'Attach', 'Detach', 'Copy/Paste', 'Delete', // (its width the same, whatever it shows)
+      'Undo', 'Redo', 'Grab', 'Scale', 'Rotate', 'Color', 'Gravity: On', 'Gravity: Off', 'Movable: On', 'Movable: Off', 'Attach', 'Detach', 'Copy/Paste', 'Delete', // (its width the same, whatever it shows)
       ...MATERIAL_CHOICES.map((m) => `Material: ${m.label}`),
       ...MATERIAL_LISTS.flatMap(({ id, name }) => [name, ...MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map((c) => `${name}: ${c.label}`)]),
     ],
     items: [
+      ...undoRedo(state),
       { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...locked },
       { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)' },
       { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...locked },
@@ -460,28 +470,105 @@ export function transformPanel(state, body) {
   };
 }
 
-export function focusables(panel) {
+/**
+ * The controls a panel's focus steps through, top to bottom: { id, parent, slider?, cell? }. `cell` { grid, row, col, x? }:
+ * where it sits in a grid (a dropdown's choices; a `flow` panel's buttons, as many columns as its width fits), for
+ * gridStep. `colsOf(listId)`: how many columns list `listId` (FLOW_ROOT: the panel's own; a group's or a dropdown's
+ * id: its buttons or choices) is drawn in now, or null (as drawn by default: one, a dropdown's choices two).
+ */
+export function focusables(panel, colsOf = () => null) {
   const out = [{ id: panel.toggle.id, parent: null }];
   if (!panel.open) return out;
-  const walk = (items, parent) => {
-    for (const item of items) {
-      if (item.disabled || item.readout) continue;
-      out.push({ id: item.id, parent, slider: item.slider });
-      if (item.dropdown?.open)
-        for (const option of item.dropdown.options) {
-          if (!option.disabled) out.push({ id: option.id, parent: item.id });
-          if (option.remove) out.push({ id: option.remove.id, parent: item.id }); // (its X, after it)
-        }
-      if (item.group?.open) walk(item.group.items, item.id);
+  const walk = (items, parent, listId) => {
+    const cols = panel.flow ? Math.max(1, colsOf(listId) ?? 1) : 1;
+    let row = 0;
+    let col = 0;
+    const next = () => {
+      col += 1;
+      if (col >= cols) (row += 1), (col = 0);
+    };
+    let pairing = false; // the first of two halves placed: the next shares its cell, at its right
+    for (let k = 0; k < items.length; k++) {
+      const item = items[k];
+      // (in a flow list: a cell each; two halves, side by side, share one)
+      const second = item.half && pairing;
+      pairing = item.half && !pairing && Boolean(items[k + 1]?.half);
+      const cell = panel.flow ? { grid: `${panel.id}:list:${listId}`, row, col, ...(second && { x: true }) } : null;
+      if (!item.disabled && !item.readout) out.push({ id: item.id, parent, slider: item.slider, ...(cell && { cell }) });
+      const open = item.dropdown?.open || item.group?.open;
+      if (!pairing) next();
+      if (item.dropdown?.open) {
+        const choiceCols = Math.max(2, colsOf(item.id) ?? 2);
+        item.dropdown.options.forEach((option, j) => {
+          const at = { grid: `${panel.id}:${item.id}`, row: Math.floor(j / choiceCols), col: j % choiceCols };
+          if (!option.disabled) out.push({ id: option.id, parent: item.id, cell: at });
+          if (option.remove) out.push({ id: option.remove.id, parent: item.id, cell: { ...at, x: true } }); // (its X, after it)
+        });
+      }
+      if (item.group?.open) walk(item.group.items, item.id, item.id);
+      // (what opened beneath it spans the list's width: what follows starts a row of its own)
+      if (open && col !== 0) (row += 1), (col = 0);
     }
   };
-  walk(panel.items, null);
+  walk(panel.items, null, FLOW_ROOT);
   return out;
+}
+/** focusables' id for a panel's own list of buttons. */
+export const FLOW_ROOT = 'root';
+
+/**
+ * A step through a dropdown's choices as the grid they're drawn in (`focusables`' `cell`s): left / right along the
+ * row (stopping at its ends), up / down to the nearest choice in the row above or below, out of the grid past its
+ * first or last row (on to what's before or after it, round the list's ends). Returns the new index in `list`, or
+ * null when `list[i]` isn't a choice (step on through the list instead).
+ */
+export function gridStep(list, i, dx, dy) {
+  const c = list[i]?.cell;
+  if (!c) return null;
+  const grid = list.map((f, j) => j).filter((j) => list[j].cell?.grid === c.grid);
+  const row = grid.filter((j) => list[j].cell.row === c.row);
+  if (dx) {
+    const k = row.indexOf(i) + Math.sign(dx);
+    return k >= 0 && k < row.length ? row[k] : i;
+  }
+  if (!dy) return i;
+  // (what's open beneath this row, a group's settings or a dropdown's choices, comes first; and above it, last)
+  const beside = dy > 0 ? row[row.length - 1] + 1 : row[0] - 1;
+  if (beside > grid[0] && beside < grid[grid.length - 1] && !grid.includes(beside)) return beside;
+  const ahead = [...new Set(grid.map((j) => list[j].cell.row))].filter((r) => (dy > 0 ? r > c.row : r < c.row)).sort((a, b) => dy * (a - b));
+  if (!ahead.length) return ((dy > 0 ? grid[grid.length - 1] + 1 : grid[0] - 1) + list.length) % list.length;
+  const score = (j) => Math.abs(list[j].cell.col - c.col) * 2 + (!!list[j].cell.x !== !!c.x ? 1 : 0);
+  return grid.filter((j) => list[j].cell.row === ahead[0]).reduce((a, b) => (score(b) < score(a) ? b : a));
 }
 
 /** Every setting in `items`, the ones inside groups included. */
 export function settingItems(items) {
-  return items.flatMap((item) => (item.group ? item.group.items : [item]));
+  return items.flatMap((item) => (item.group ? settingItems(item.group.items) : [item]));
+}
+
+/** Every item in `items`, at every level, groups included. */
+export function allItems(items) {
+  return items.flatMap((item) => [item, ...(item.group ? allItems(item.group.items) : [])]);
+}
+
+/**
+ * A flow panel's `labels` its columns are made wide enough for: its groups' and dropdowns' by their names alone (their
+ * values, Material: …, cut short with an ellipsis in a column too narrow, as a dropdown's choices), so one long value
+ * doesn't keep it to one column.
+ */
+export function flowLabels(labels, items) {
+  const groups = new Set(allItems(items).filter((item) => item.group || item.dropdown).map((item) => splitLabel(item.label).name));
+  return [...new Set(labels.map((label) => (groups.has(splitLabel(label).name) ? splitLabel(label).name : label)))];
+}
+
+/** The list (`items`, or a group's within it) that item `id` is in, or null. */
+export function listOf(items, id) {
+  if (items.some((item) => item.id === id)) return items;
+  for (const item of items) {
+    const found = item.group && listOf(item.group.items, id);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** The dropdown choice a "pick:<id>:<index>" id names, from `items`: { id, value } or null. */
@@ -498,7 +585,7 @@ export function pickedChoice(items, pickId) {
  * which, when open (in `state.groups`), list their settings beneath, indented like
  * a dropdown's choices. Settings: { id, label ("Name: Value", see splitLabel),
  * icon, disabled?, title?, dropdown?, slider?, half? }. `half`: drawn half as wide, two to a row with the
- * next half one (Physics' Allow toggles). `slider`: { min, max, step, value }. `dropdown`: { open, options: [{ id,
+ * next half one (Scene's Allow toggles). `slider`: { min, max, step, value }. `dropdown`: { open, options: [{ id,
  * label, value, selected, icon?, disabled?, title? }] }, drawn with a chevron at the
  * far right and, when open, its options beneath. `env`: { passthroughAvailable,
  * views (available), phone, checking }.
@@ -513,11 +600,12 @@ export function menuItems(state, env) {
   });
   // Controls: the gyro's settings, then a drawing of what the input last touched does (controlsGuide.js)
   const input = env.input ?? 'mk';
-  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['gyroTurning', 'gyroSensitivity', 'findGyro']);
+  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['gyroTurning', 'findGyro', 'gyroSensitivity']);
   if (controls.group.open) controls.group.guide = controlsGuide(input, CONTROLS);
   return [
-    group('file', 'File', 'file', ['new', 'save', 'open']),
-    group('physics', 'Physics', 'physics', ['load', 'gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset']),
+    group('file', 'File', 'file', ['new', 'open', 'save']),
+    group('physics', 'Scene', 'scene', ['gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset', 'clear']),
+    group('performance', 'Performance', 'load', ['load']),
     controls,
     group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
@@ -532,12 +620,13 @@ function settingsById(state, env) {
   const noWebHID = "This browser can't read a gamepad's gyro (it needs WebHID: Chrome or Edge on a computer)";
   const perf = env.perf ?? { load: 0, heavy: false, cpuMs: 0, frameMs: 0, budgetMs: 1000 / 60 };
   const items = [
-    // --- Physics: the load, a readout (perf.js): the page's work per frame against the frame's time; reddish while heavy ---
+    // --- Performance: the load, a readout and a bar (perf.js): the page's work per frame against the frame's time; reddish while heavy ---
     {
       id: 'load',
       label: `Load: ${percent(Math.min(perf.load, 9.99))}`,
       icon: 'load',
       readout: true,
+      meter: { value: Math.min(1, perf.load) }, // (a bar, full at 100%: windowed it slides there, in XR it's eased)
       ...(perf.heavy && { warn: true }),
       title: `Each frame's work ${perf.cpuMs.toFixed(1)} ms of its ${perf.budgetMs.toFixed(1)} ms (${Math.round(1000 / Math.max(1, perf.frameMs))} frames a second).${
         perf.heavy ? ' Heavy: new liquids, sand, cloth, soft bodies and gases are held back until it eases' : ' Over 70% for a second, new liquids, sand, cloth, soft bodies and gases are held back'
@@ -546,33 +635,35 @@ function settingsById(state, env) {
     // --- Controls: a gamepad's gyro turns and tilts the view, beside the right stick (gyro.js; as earth-threejs) ---
     {
       id: 'gyroTurning',
-      label: `Gyro Turning: ${gyro.name ? (state.gyroTurning ? 'On' : 'Off') : 'No Gyro Found'}`,
-      icon: state.gyroTurning && gyro.name ? 'gyroOn' : 'gyroOff',
-      disabled: !gyro.name || inXRView,
+      label: `Gyro Turning: ${state.gyroTurning ? 'On' : 'Off'}`,
+      icon: state.gyroTurning ? 'gyroOn' : 'gyroOff',
+      disabled: !gyro.supported || inXRView, // (on first, then Gyro Controller and Gyro Sensitivity)
       title: inXRView
         ? 'Not in XR: the headset turns you there'
         : gyro.name
           ? 'Turning the controller turns the view (left / right) and tilts it (up / down), as well as the right stick; the reticle aims with it'
           : gyro.supported
-            ? 'No gyro found in a gamepad: Find Gyro Controller picks one (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)'
+            ? state.gyroTurning ? 'No gyro found yet: Gyro Controller picks one (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)' : 'Turn on, then Gyro Controller picks the gamepad (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)'
             : noWebHID,
+    },
+    {
+      id: 'findGyro',
+      label: gyro.name ? `Gyro Controller: ${gyro.name}` : gyro.status ? `Gyro Controller: ${gyro.status}` : 'Gyro Controller',
+      icon: 'gyroOn',
+      disabled: !gyro.supported || !state.gyroTurning || inXRView,
+      title: !state.gyroTurning && gyro.supported
+        ? 'Turn Gyro Turning on first'
+        : gyro.supported
+          ? "Browsers don't pass a gamepad's gyro on: click here and pick the controller (PlayStation 4 or 5, Switch Pro) to read it directly. Once picked, it's found again by itself"
+          : noWebHID,
     },
     {
       id: 'gyroSensitivity',
       label: `Gyro Sensitivity: ${percent(state.gyroSensitivity)}`,
       icon: 'gyroOn',
       slider: { ...GYRO_SENSITIVITY, value: state.gyroSensitivity },
-      disabled: !gyro.name || inXRView,
-      title: gyro.name ? 'How far the view turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
-    },
-    {
-      id: 'findGyro',
-      label: gyro.name ? `Gyro Controller: ${gyro.name}` : gyro.status ? `Find Gyro Controller: ${gyro.status}` : 'Find Gyro Controller',
-      icon: 'gyroOn',
-      disabled: !gyro.supported || inXRView,
-      title: gyro.supported
-        ? "Browsers don't pass a gamepad's gyro on: click here and pick the controller (PlayStation 4 or 5, Switch Pro) to read it directly. Once picked, it's found again by itself"
-        : noWebHID,
+      disabled: !gyro.name || !state.gyroTurning || inXRView,
+      title: !state.gyroTurning ? 'Turn Gyro Turning on first' : gyro.name ? 'How far the view turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
     },
     {
       id: 'stereoDepth',
@@ -646,9 +737,9 @@ function settingsById(state, env) {
       const on = state.allowed?.[kind] !== false;
       return { id, label: `${label}: ${on ? 'On' : 'Off'}`, icon: on ? icon : `${icon}Off`, title: ALLOW_TITLES[kind], half: true };
     }),
-    { id: 'new', label: 'New Scene', icon: 'newScene', title: 'Clear the disc: every object gone (Physics → Reset Objects brings back ten objects)' },
-    { id: 'save', label: 'Save Scene (.glb)', icon: 'save', title: 'Download the scene as glTF, which Blender imports (File → Import → glTF 2.0)' },
-    { id: 'open', label: 'Open Scene (.glb)', icon: 'open', title: 'Load a scene saved here, or one from Blender that kept its custom properties' },
+    { id: 'new', label: 'New', icon: 'newScene', title: 'Clear the disc: every object gone (Scene → Reset Objects brings back ten objects)' },
+    { id: 'save', label: 'Save', icon: 'save', title: 'Download the scene as glTF, which Blender imports (File → Import → glTF 2.0)' },
+    { id: 'open', label: 'Load', icon: 'open', title: 'Load a scene (.glb) saved here, or one from Blender that kept its custom properties' },
     {
       id: 'volume',
       label: `Volume: ${state.volume > 0 ? percent(state.volume) : 'Off'}`,
@@ -684,7 +775,8 @@ function settingsById(state, env) {
       slider: { ...CLOTH_DETAIL, value: state.clothDetail },
       title: "How fine a cloth's mesh is (finer folds, slower above 100%), for those made from now on",
     },
-    { id: 'reset', label: 'Reset Objects', icon: 'rotate', title: 'Ten objects dropped onto the disc again, each a shape at random; the objects made are cleared' },
+    { id: 'reset', label: 'Reset Objects', icon: 'rotate', half: true, title: 'Ten objects dropped onto the disc again, each a shape at random; the objects made are cleared' },
+    { id: 'clear', label: 'Clear Objects', icon: 'eraser', half: true, title: 'Every object gone but the platform (Undo brings them back)' },
     {
       id: 'reflections',
       label: `Reflections: ${state.reflections ? 'On' : 'Off'}`,
@@ -826,7 +918,7 @@ function labelSets(env) {
   // the gyro's, whatever's connected
   labels.add('Gyro Turning: No Gyro Found');
   labels.add(`Gyro Sensitivity: ${percent(GYRO_SENSITIVITY.max)}`);
-  labels.add('Find Gyro Controller: No Gyro in It');
+  labels.add('Gyro Controller: No Gyro in It');
   labels.add('Gyro Controller: PS4-Style Controller');
   return { labels: [...labels], sliderNames: [...sliderNames], halfNames: [...halfNames] };
 }

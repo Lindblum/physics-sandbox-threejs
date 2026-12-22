@@ -8,12 +8,16 @@ import { floor, overFloor } from './Physics.jsx';
 // bigger than what the near plane cuts, is pushed out of any collider it's in (the disc's, and the
 // objects' that collide with everything: not gases, fog or grains). Over the disc it never goes
 // below the floor's top, even in one jump (an orbit swung fast), while it's on the floor's side;
-// it can go under the disc only round its edge.
+// it can go under the disc only round its edge. Nor does it pass through anything solid in one jump
+// (a fast pan, zoom or move): the way from where it last was is followed, and it stops short of
+// what it would cross (the platform's 10 cm, a thin object). A jump of more than SWEEP_MAX (a
+// view reset) isn't followed.
 // Whatever moves the camera (orbiting, the wheel, the gamepad) calls `cameraBounds.keepOut` after,
 // and this does too each frame, for the rest.
 
 const RADIUS = 0.06; // m: the ball round the camera
 const PASSES = 3; // pushed out of the nearest collider, again, up to this often (in a corner, two at once)
+const SWEEP_MAX = 1; // m: a move longer than this in one go is a jump (placed, not travelled), not followed
 
 /** `keepOut(position)`: moves `position` (world) out of the floor and the objects; returns how far it moved it (a Vector3, reused), or null with nothing to keep out of. */
 export const cameraBounds = { keepOut: null };
@@ -21,12 +25,14 @@ export const cameraBounds = { keepOut: null };
 const _point = new THREE.Vector3();
 const _push = new THREE.Vector3();
 const _moved = new THREE.Vector3();
+const _way = new THREE.Vector3();
 
 /** In <Physics>, windowed (`enabled`). `registry`: the objects, by id (see Physics.jsx), the platform among them (`floor`: where it is). */
 export function CameraBounds({ enabled, registry }) {
   const { world, rapier } = useRapier();
   const camera = useThree((s) => s.camera);
   const above = useRef(true); // on the floor's side of the disc (its top), not under it
+  const last = useRef(null); // where it was last kept (a Vector3), to follow the way from
 
   useEffect(() => {
     if (!enabled) return;
@@ -39,8 +45,35 @@ export function CameraBounds({ enabled, registry }) {
       }
       return handles;
     };
+    last.current = null;
     cameraBounds.keepOut = (position) => {
       _moved.set(0, 0, 0);
+      const solid = solidBodies();
+      // the way from where it was: stopped short of the first solid thing it would pass into
+      const from = last.current;
+      if (from) {
+        _way.subVectors(position, from);
+        const length = _way.length();
+        if (length > 1e-6 && length <= SWEEP_MAX) {
+          _way.divideScalar(length);
+          const hit = world.castRay(
+            new rapier.Ray(from, _way),
+            length + RADIUS,
+            false, // (from outside only: one it starts in is the projection's, below, to push out of)
+            rapier.QueryFilterFlags.EXCLUDE_SENSORS,
+            undefined,
+            undefined,
+            undefined,
+            (collider) => solid.has(collider.parent()?.handle),
+          );
+          const toi = hit?.timeOfImpact ?? hit?.toi;
+          if (toi != null && toi > 0 && toi - RADIUS < length) {
+            const to = Math.max(0, toi - RADIUS);
+            _moved.addScaledVector(_way, to - length);
+            position.copy(from).addScaledVector(_way, to);
+          }
+        }
+      }
       // the floor, over the disc: never through its top from above
       const over = overFloor(position.x, position.z);
       if (over && above.current && position.y < floor.top + RADIUS) {
@@ -48,7 +81,6 @@ export function CameraBounds({ enabled, registry }) {
         position.y = floor.top + RADIUS;
       }
       // the objects (and the disc's sides and underside)
-      const solid = solidBodies();
       for (let pass = 0; pass < PASSES; pass++) {
         const hit = world.projectPoint(
           position,
@@ -74,6 +106,7 @@ export function CameraBounds({ enabled, registry }) {
       }
       // (which side of the floor it's on changes only round the disc's edge, where there's no floor to pass)
       if (!overFloor(position.x, position.z)) above.current = position.y >= floor.top;
+      (last.current ??= new THREE.Vector3()).copy(position);
       return _moved;
     };
     return () => {

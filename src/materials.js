@@ -39,7 +39,7 @@
 //                            granular (sand), cloth (a stuffed shell of points held by threads),
 //                            soft (a shell that dents and springs back: see Cloth.jsx) or film
 //                            (a soap bubble: a shell of points that surface tension pulls round,
-//                            the air inside keeping its volume; Physics → Allow Soft Bodies);
+//                            the air inside keeping its volume; Scene → Allow Soft Bodies);
 //                            about grain_count in a 10 cm cube's worth (cloth: in its sheet)
 //   particles, particle_rate, impact_particles   the particles it gives off all the time, how many
 //                            (× the preset's), and where struck (see particles.js)
@@ -173,7 +173,7 @@ export const DISC_MATERIAL = materialById('concrete');
 /** The ten starting objects', one each. */
 export const STARTING_MATERIALS = ['wood', 'steel', 'rubber', 'ice', 'glass', 'granite', 'foam', 'aluminium', 'gold', 'plastic'].map(materialById);
 /**
- * What a material is simulated as beyond a rigid body, for Physics' Allow
+ * What a material is simulated as beyond a rigid body, for Scene's Allow
  * toggles (they can cost a lot): 'soft', 'cloth', 'fluid' (a liquid of
  * droplets), 'grains' (sand: hundreds of small colliding bodies), 'particle'
  * (a gas or plasma giving off a stream of sprites, which don't collide),

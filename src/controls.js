@@ -9,7 +9,7 @@ export const XR_CONTROLS = {
     'xr-standard-trigger': TRIGGER,
     'xr-standard-squeeze': GRIP,
     'xr-standard-thumbstick': 'Fly (where it points)\nPointing at a menu: scroll it\nIts menu pointed at: step through\nPress: this hand\'s menus / back\nGripping: push / pull, roll',
-    'x-button': 'Selected: Object menu\nIn menus: choose',
+    'x-button': 'Selected: its Edit menu\nIn menus: choose',
     'y-button': 'In menus: back a level',
   },
   right: {
@@ -24,13 +24,12 @@ export const XR_CONTROLS = {
 export const CONTROLS = {
   mk: {
     mouse: {
-      left: 'Drag: pan\nClick: use the tool\nSelect: drag an object, let go moving to throw it',
-      middle: 'Drag: pick up and throw (any tool)',
+      left: 'Click: use the tool\nSelect: drag an object, let go moving to throw it\nDrag off objects: orbit the one selected',
+      middle: 'Drag: pan',
       wheel: 'Zoom\nHolding: nearer / further',
-      right: 'Drag: look around\nSelect: drag an object to turn it\nClick an object: Object menu',
+      right: 'Drag: look around\nShift+drag: orbit the selected (or the middle)\nSelect: drag an object to turn it\nClick an object: its Edit menu',
     },
     keys: [
-      { keys: ['1', '–', '5'], action: 'Tools, in order' },
       { keys: ['Shift', 'G'], action: 'Gravity on / off' },
       { keys: ['Shift', 'A'], action: 'Transform axes: local / global' },
       { keys: ['P'], action: 'Pause / resume' },
@@ -51,14 +50,11 @@ export const CONTROLS = {
     L3: 'Held: move 2× as fast',
     R: 'Look around\nSelected: turn it',
     R3: 'Selected: one axis (all, X, Y, Z)',
-    view: 'Transform axes: local / global',
-    LB: 'Tool before',
-    RB: 'Tool after',
+    view: 'Tap: transform axes local / global\nHeld, right stick: orbit the selected (or the middle)',
     LT: 'Selected: shrink it\nAdd Object / Paste: shrink it first',
     RT: 'Selected: grow it\nAdd Object / Paste: grow it first',
     A: 'Use Tool',
-    X: 'Selected: Object menu (again: close)',
-    Y: 'Edit panel',
+    X: 'Edit menu (selected: its own)\n(Again: close)',
     B: 'Selected: let go of it\nAdd Object…: back to Select\nMenus: back / out',
     dpad: 'Up / down: rise, sink\nSelected: raise / lower it\nGrab / Scale / Rotate: more / less\nLeft / right: undo, redo\nMenus: step',
     start: 'Options',

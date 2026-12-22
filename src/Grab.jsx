@@ -2,9 +2,10 @@ import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { pulse, readControllers } from './grip.js';
-import { focusables, parseSlide, slideEndId, slideId } from './menu.js';
+import { focusables, gridStep, parseSlide, slideEndId, slideId } from './menu.js';
+import { xrColumns } from './XRMenuPanel.jsx';
 import { distanceOutside as shapeDistance, restingPosition, shapeOf } from './shapes.js';
-import { aboveFloor, transformMatrix } from './Physics.jsx';
+import { aboveFloor, flashLocked, transformMatrix } from './Physics.jsx';
 import { grainHolds, grainMeshes, grainsNear, moveGrains, releaseGrains, takeGrains } from './grains.js';
 import { playTick } from './sound.js';
 import { setMenuFocus } from './menuFocus.js';
@@ -390,6 +391,7 @@ export function useControllerGrips({
       const entry = registry.get(id);
       const other = otherHand(hand);
       if (grabs.current[other]?.id === id) grabs.current[other] = { target: 'none' };
+      if (entry?.def.movable === false) flashLocked(id); // (its outline a moment red)
       if (!entry?.mesh.current || !holds.take(id, hand)) return;
       buzz(hand, PULSE.grab);
       onPick?.(id); // (selected: with Select, its frame shows, to stretch it by)
@@ -863,7 +865,7 @@ export function useControllerGrips({
       // pointed at a panel: that one; else (pressed in) the ones docked on this controller, top to bottom as they stand (none there: every one shown)
       const mine = DOCK_STACK.filter((key) => docks.current[key]?.on === hand && groupOf(key) && isShown(groupOf(key))).reverse();
       const keys = aimed ? [aimed.key] : transformShown ? ['transform'] : mine.length ? mine : shownPanels(); // (the Transform menu, open: it first)
-      const list = keys.flatMap((key) => (menus?.current[key] ? focusables(menus.current[key]).map((f) => ({ ...f, key })) : []));
+      const list = keys.flatMap((key) => (menus?.current[key] ? focusables(menus.current[key], (listId) => xrColumns.get(menus.current[key].id)?.[listId] ?? null).map((f) => ({ ...f, key })) : []));
       if (!list.length) continue;
       // the ray moved onto another control: that one's lit, and the stick goes on from there
       const ray = aimed?.id != null ? `${aimed.key}:${aimed.id}` : null;
@@ -873,13 +875,21 @@ export function useControllerGrips({
       let i = Math.max(0, list.findIndex((x) => x.key === f?.key && x.id === f?.id));
       const dy = step(hand, 'y', c.stick.y); // (down: on through the list)
       if (dy) {
-        i = (i + dy + list.length) % list.length; // (round from the bottom to the top, and back)
+        i = gridStep(list, i, 0, dy) ?? (i + dy + list.length) % list.length; // (a dropdown's choices: a row of their grid; else round from the bottom to the top, and back)
         buzz(hand, PULSE.zone);
         stepped = true;
       }
-      const at = list[i];
+      let at = list[i];
       const dx = step(hand, 'x', c.stick.x);
-      if (dx && at.slider) {
+      if (dx && at.cell) {
+        // a dropdown's choices: along the row
+        const next = gridStep(list, i, dx, 0);
+        if (next !== i) {
+          buzz(hand, PULSE.zone);
+          stepped = true;
+        }
+        at = list[(i = next)];
+      } else if (dx && at.slider) {
         const { min, max, step: by, value } = at.slider;
         const v = THREE.MathUtils.clamp(+(value + dx * by).toFixed(4), min, max);
         if (v !== value) {

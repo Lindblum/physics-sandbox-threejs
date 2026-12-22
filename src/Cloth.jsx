@@ -30,10 +30,10 @@ import { pours, shownAt, useGrainPointer } from './grains.js';
 //                    (or stretched into, by hands) it pulls round, wobbling
 //
 // A soft body weighs what the solid would; cloth what its fabric does. A
-// hand, or the mouse (Select's left button, or the middle one), picks one up
+// hand, or the mouse (Select's left button), picks one up
 // by a patch round where it's taken (see grains.js).
 //
-// How fine its mesh is: Physics → Cloth Detail (threads about CLOTH_EDGE apart
+// How fine its mesh is: Scene → Cloth Detail (threads about CLOTH_EDGE apart
 // at 100%; finer, more points, MAX_POINTS at most).
 
 const CLOTH_EDGE = 0.025; // m: the threads' length at Cloth Detail 100%
@@ -339,7 +339,7 @@ function surfaceGeometry(mesh) {
  * made in the world (and taken out after), stuffed, drawn as one surface.
  * `fluidGrains`: where it gives its points for saving (see Fluids.jsx);
  * `onClick(e, id)`: the tools; `grabs(e)`: whether a pointer press may pick
- * it up; `pointed`: pointer id -> object id (for labels); `detail`: Physics → Cloth Detail.
+ * it up; `pointed`: pointer id -> object id (for labels); `detail`: Scene → Cloth Detail.
  */
 export function ClothSheet({ def, material, fluidGrains, setBodies, onClick, onTake, grabs, pointed, detail }) {
   const { world, rapier } = useRapier();

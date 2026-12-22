@@ -81,7 +81,7 @@ const _q = new THREE.Quaternion();
 const _m = new THREE.Matrix4();
 const _s = new THREE.Vector3();
 
-/** Where a pour's grains start, and how big they are: from a saved scene, or filling its shape (`detail`: Physics → Grain Detail, a multiplier on how many). */
+/** Where a pour's grains start, and how big they are: from a saved scene, or filling its shape (`detail`: Scene → Grain Detail, a multiplier on how many). */
 function grainPoints(def, material, detail = 1) {
   if (def.grains) {
     const points = [];
@@ -358,7 +358,7 @@ function liquidForces(pours, dt) {
 /**
  * Every pour among `bodies` (those with `fluid`), and their liquids' forces;
  * `smooth`: Display → Liquid Surfaces (metaballs), `resolution`: Liquid Surface
- * Detail (the metaballs' grid); `grainDetail`, `clothDetail`: Physics → Grain
+ * Detail (the metaballs' grid); `grainDetail`, `clothDetail`: Scene → Grain
  * Detail and Cloth Detail (for what's made from now on); `grabs(e)`: whether
  * a press picks some up, `pointed`: pointer id -> object id (for labels).
  * `setBodies` takes a pour away when it's gone, or the oldest when there are

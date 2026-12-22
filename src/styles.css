@@ -189,6 +189,11 @@ button:hover { background: rgba(90, 160, 255, 0.3); }
 /* a value to read, not a button (Physics → Load) */
 .menu-btn.menu-readout { cursor: default; background: var(--ui-well-bg, rgba(0, 0, 0, 0.22)); border-color: var(--ui-well-border, rgba(255, 255, 255, 0.16)); }
 .menu-btn.menu-readout.warn { background: rgba(255, 64, 64, 0.2); border-color: rgba(255, 64, 64, 0.55); }
+/* a readout's bar (Performance → Load): a slider's track, filled to its share; slides between updates (perf.js sends them twice a second) */
+.menu-meter { flex: none; width: calc(120px * var(--text-scale)); height: calc(8px * var(--text-scale)); border-radius: 999px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
+.menu-meter > span { display: block; height: 100%; border-radius: inherit; background: #5aa0ff; transition: width 0.5s linear, background-color 0.3s; }
+.menu-readout.warn .menu-meter > span { background: #ff5a5a; }
+.menu-sizer .menu-meter { visibility: hidden; }
 .menu-option .option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* an imported model's choice: an X at its right end, inside it, that takes it away */
 .menu-choice { position: relative; display: flex; min-width: 0; }
@@ -413,3 +418,25 @@ body.menu-focus:has(.color-picker-backdrop)::after { display: none; } /* (not di
 
 /* a menu with the controls' focus (the gamepad stepping through it): the rest of the screen dimmed 25% */
 body.menu-focus::after { content: ''; position: fixed; inset: 0; z-index: 1; background: rgba(0, 0, 0, 0.25); pointer-events: none; }
+
+/* a flow panel (the Edit panel, the Object menu): its buttons in as many columns as its width fits, each at least as
+   wide as its widest button on its own (--menu-col, App.jsx useFlowColumns), and its dropdowns' choices likewise
+   (--opt-col; two at least); what opens beneath a button spans the width, and what follows starts a row */
+.menu-items.flow,
+.menu-items.flow .menu-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--menu-col, 100%)), 1fr));
+  align-items: start;
+}
+.menu-items.flow > :is(.menu-group, .menu-options, .menu-sizer, .controls-guide),
+.menu-items.flow .menu-group > :is(.menu-group, .menu-options, .controls-guide) { grid-column: 1 / -1; }
+.menu-items.flow .menu-options {
+  grid-template-columns: repeat(auto-fill, minmax(min(calc((100% - var(--ui-gap)) / 2), var(--opt-col, 100%)), 1fr));
+}
+.menu-items.flow { position: relative; }
+.menu-measure { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.menu-measure-in { width: max-content; }
+.menu-measure-buttons { width: max-content; }
+.menu-measure-buttons .menu-btn { border: 1px solid transparent; }
+.menu-measure-choices { display: grid; grid-template-columns: max-content; width: max-content; }
+.menu-measure-choices .menu-option { border: 1px solid transparent; }

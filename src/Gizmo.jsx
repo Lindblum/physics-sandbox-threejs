@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { playTick } from './sound.js';
+import { flashLocked } from './Physics.jsx';
 import { moveGrains, pourAnchor, pourCentre, pours, releaseGrains, takeWholePour } from './grains.js';
 
 // The selected object's frame (Select picks one; see Scene.jsx): its own three
 // axes, as turned as it is, a line each from its middle out past its side, a
 // red cube on the end of X, a green on Y's, a blue on Z's. Dragging a cube (the
-// mouse's left or middle button, a controller's ray and trigger, or its grip:
+// mouse's left button, a controller's ray and trigger, or its grip:
 // the probe on the cube, or the ray at it) stretches the object along that
 // axis: its far side stays put, its near side follows the cube (out longer,
 // in shorter), and `onResize(id, transform)` keeps the new shape when it's let
@@ -237,7 +238,10 @@ export class Stretcher {
     if (this.drag || !entry || !this.usable(index)) return false;
     // Movable: Off: locked where it is (no hold to take: it doesn't move); Scale only, not Grab or Rotate
     const locked = entry.def.movable === false;
-    if (locked && index >= ROTATE) return false;
+    if (locked && index >= ROTATE) {
+      flashLocked(id); // (its outline a moment red)
+      return false;
+    }
     const body = entry.body.current;
     if (locked && !body) return false;
     // (taken from whoever held it: a hand gets it back when it's let go, see end)
@@ -370,7 +374,7 @@ export class Stretcher {
 
 /**
  * The frame of object `selected` (an id, or null), its cubes dragged by the
- * mouse (left or middle button) or a controller's ray and trigger; a grip's
+ * mouse (left button) or a controller's ray and trigger; a grip's
  * are Grab.jsx's. `stretcher`: a Stretcher; `viewScale()`: the world's scale in XR.
  */
 export function AxisGizmo({ selected, stretcher, viewScale }) {
@@ -545,7 +549,7 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
   const pointer = (e) => `pointer:${e.pointerId}`;
   const handlers = (index) => ({
     onPointerDown: (e) => {
-      if (![0, 1].includes(e.button ?? 0) || !e.ray) return;
+      if ((e.button ?? 0) !== 0 || !e.ray) return;
       e.stopPropagation();
       if (!stretcher.begin(index, pointer(e), e.ray)) return;
       e.target?.setPointerCapture?.(e.pointerId);

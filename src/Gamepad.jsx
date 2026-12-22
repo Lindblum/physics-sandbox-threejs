@@ -2,15 +2,16 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { attach, attachTarget, attachingId, stopAttach } from './Attach.jsx';
-import { MENU_TOGGLE, PICK_PREFIX, TOOLS_TOGGLE, focusables, slideEndId, slideId } from './menu.js';
+import { MENU_TOGGLE, PICK_PREFIX, TOOLS_TOGGLE, focusables, gridStep, slideEndId, slideId } from './menu.js';
 import { playTick } from './sound.js';
+import { flashLocked } from './Physics.jsx';
 import { takeGyro } from './gyro.js';
 import { setMenuFocus } from './menuFocus.js';
 import { axisLock, axisSpace, axisStretch, cycleAxisLock, gizmoMode } from './Gizmo.jsx';
 import { closeTransformMenu } from './transformMenu.js';
 import { acceptPicker, adjustPicker, cancelPicker, getPicker, randomPicker } from './ColorPicker.jsx';
 import { cameraBounds } from './CameraBounds.jsx';
-import { grainHolds, moveGrains, nearestGrain, pourAnchor, pours, releaseGrains, takeGrains, takeWholePour } from './grains.js';
+import { grainHolds, moveGrains, nearestGrain, pourAnchor, pourCentre, pours, releaseGrains, takeGrains, takeWholePour } from './grains.js';
 
 // A gamepad, windowed (standard mapping; in XR the controllers are the gamepads, see Grab.jsx):
 //
@@ -33,9 +34,8 @@ import { grainHolds, moveGrains, nearestGrain, pourAnchor, pours, releaseGrains,
 //   level (closes the dropdown it's in), and from the top level, back out.
 // - Controls → Gyro Turning: turning the pad itself turns and tilts the view as the right stick
 //   looks round (gyro.js, gyroUse), so the reticle aims with it; whatever's selected, not in menus.
-// - LB / RB: the tool before / after (round the Tool dropdown, from anything).
-// - Y opens the Edit panel and steps into it; pressed again (open), it closes it.
-// - X: Undo.
+// - X: an object selected, the Object menu beside it; nothing selected, the Edit panel opened and stepped into;
+//   pressed again (either open), it closes.
 // - Start opens Options and steps into it (worked as the Edit panel is), from anything; pressed
 //   again (Options open), it closes Options.
 // - A click in a panel gives it the focus too (the screen dimmed, gamepad or not; the pad then steps
@@ -161,13 +161,22 @@ function readPad() {
   };
 }
 
+/** The windowed panel `panel`'s element: Options on the left, the Edit panel on the right, the Object menu by its object. */
+const stackOf = (panel) => (panel === 'transform' ? '.hud-context' : panel === 'options' ? '.hud-stack:not(.hud-stack-right):not(.hud-context)' : '.hud-stack-right');
+
+/** For focusables: how many columns list `listId` of windowed panel `panel` is drawn in now (null: not drawn). */
+const colsIn = (panel) => (listId) => {
+  const el = document.querySelector(`${stackOf(panel)} [data-flow="${CSS.escape(listId)}"]`);
+  return el ? getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length || null : null;
+};
+
 /** Panel `panel`'s control `id` lit (null: none), in the windowed panel (both copies, in 3D: SBS). */
 function light(id, panel = 'tools') {
   document.body.classList.toggle('menu-focus', padMenu.active); // (the rest of the screen dimmed: see styles.css)
   setMenuFocus('pad', padMenu.active); // (the simulation paused meanwhile: App.jsx)
   for (const el of document.querySelectorAll('[data-pad-focus]')) if (el.dataset.menuId !== id) delete el.dataset.padFocus;
   if (id == null) return;
-  const stack = panel === 'transform' ? '.hud-context' : panel === 'options' ? '.hud-stack:not(.hud-stack-right):not(.hud-context)' : '.hud-stack-right'; // (Options on the left, the Edit panel on the right, Transform by the object)
+  const stack = stackOf(panel);
   for (const el of document.querySelectorAll(`${stack} [data-menu-id="${CSS.escape(id)}"]`)) {
     if (el.dataset.padFocus) continue;
     el.dataset.padFocus = '1';
@@ -195,6 +204,36 @@ export function turnHeld(holds, id, by, camera, yaw, pitch) {
   if (yaw) q.premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(0, 1, 0), yaw));
   if (pitch) q.premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(1, 0, 0).applyQuaternion(camera.quaternion), pitch));
   holds.move(id, by, h.position, q);
+}
+
+const _orbitPivot = new THREE.Vector3();
+const _orbitQ = new THREE.Quaternion();
+const _orbitAxis = new THREE.Vector3();
+const _orbitUp = new THREE.Vector3(0, 1, 0);
+const ORBIT_PITCH_LIMIT = 0.05; // radians: the camera no nearer straight above or below the object than this
+
+/** The middle of object `id` (rigid, in `registry`, or a pour's), into `out`; null when nothing's selected or it's gone. */
+export function selectedCentre(id, registry, out) {
+  if (id == null) return null;
+  const mesh = registry.get(id)?.mesh.current;
+  if (mesh) return mesh.getWorldPosition(out);
+  return pours.get(id)?.bodies.length ? pourCentre(id, out) : null;
+}
+
+/** The camera, and the point `controls` look at, swung round `pivot`: `yaw` radians about the world's up, `pitch` about the screen's across. */
+export function orbitAbout(camera, controls, pivot, yaw, pitch) {
+  const swing = (q) => {
+    camera.position.sub(pivot).applyQuaternion(q).add(pivot);
+    controls.target.sub(pivot).applyQuaternion(q).add(pivot);
+  };
+  if (yaw) swing(_orbitQ.setFromAxisAngle(_orbitUp, yaw));
+  if (pitch) {
+    const offset = _orbitAxis.subVectors(camera.position, pivot);
+    const angle = offset.angleTo(_orbitUp); // (from straight above)
+    const turned = THREE.MathUtils.clamp(angle - pitch, ORBIT_PITCH_LIMIT, Math.PI - ORBIT_PITCH_LIMIT);
+    const across = new THREE.Vector3().crossVectors(_orbitUp, offset).normalize();
+    if (across.lengthSq() > 0) swing(_orbitQ.setFromAxisAngle(across, turned - angle));
+  }
 }
 
 /**
@@ -265,6 +304,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
   const camera = useThree((s) => s.camera);
   const controls = useThree((s) => s.controls);
   const was = useRef({}); // the buttons last frame
+  const viewOrbit = useRef(false); // Select held: has the right stick orbited (then letting go doesn't switch the axes)
   const steps = useRef({});
   const hold = useRef(null); // { id, start (Matrix3), size, rest }; grains or cloth: { id, grains: true, point, turn, rest }
   const sliding = useRef(null);
@@ -291,6 +331,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       if (padMenu.active && padMenu.panel !== panel) light(null); // (the other panel's lit item put out)
       Object.assign(padMenu, { active: true, panel, id, clicked: true, auto: null });
       document.body.classList.add('menu-focus');
+      setMenuFocus('pad', true); // (paused with the dimming, at once: not only once the gamepad lights something)
     };
     document.addEventListener('pointerdown', onDown, true);
     return () => {
@@ -320,7 +361,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
 
   /** The object under the select reticle (its id), Select, Color, Copy, Delete or Set Material in hand (grains and cloth too); else null. */
   const aimedId = () => {
-    const mesh = ['select', 'color', 'copy', 'delete', 'setMaterial'].includes(tool) ? aimed?.current : null;
+    const mesh = tool === 'select' ? aimed?.current : null;
     if (mesh) for (const [key, e] of registry) if (e.mesh.current === mesh) return key;
     return mesh?.userData.pourId ?? null; // (grains and cloth: painted or selected too)
   };
@@ -332,7 +373,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     if (padMenu.active && wasOpen.current[padMenu.panel] && !open[padMenu.panel]) unfocus();
     wasOpen.current = open;
     // the Edit panel open only while it has the focus: the focus leaving it (B out of it, a click elsewhere, another
-    // panel taking it, a tool changed with LB / RB, …) collapses it, gamepad or not
+    // panel taking it, …) collapses it, gamepad or not
     const toolsFocused = padMenu.active && padMenu.panel === 'tools';
     if (hadTools.current && !toolsFocused && open.tools) onSelect(TOOLS_TOGGLE);
     hadTools.current = toolsFocused;
@@ -369,9 +410,9 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
       return 0;
     };
-    // the colour picker open (Set Color): it has the pad, all else waits (LB / RB still change the tool, closing it)
+    // the colour picker open (Set Color): it has the pad, all else waits
     if (getPicker()) {
-      if (!pressedNow('LB') && !pressedNow('RB')) {
+      {
         letGo();
         if (pad.ls.x || pad.ls.y) adjustPicker((p) => ({ s: THREE.MathUtils.clamp(p.s + pad.ls.x * PICK_SV_RATE * dt, 0, 1), v: THREE.MathUtils.clamp(p.v - pad.ls.y * PICK_SV_RATE * dt, 0, 1) }));
         const hue = Math.abs(pad.rs.x) >= Math.abs(pad.rs.y) ? pad.rs.x : -pad.rs.y; // (along the bar, or up for more)
@@ -399,52 +440,51 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     if (!padMenu.active && (tool === 'add' || tool === 'paste') && (pad.lt || pad.rt))
       placeSize.k = THREE.MathUtils.clamp(placeSize.k * Math.exp((pad.rt - pad.lt) * GROW_RATE * dt), SIZE.min, SIZE.max);
 
-    // X: the Transform menu beside the selected object, the focus in it (what's held let go first)
-    if (pressedNow('X') && !padMenu.active && target != null) {
-      letGo();
-      onTransform?.(target);
-    } else if (pressedNow('X') && transform) {
-      // (open: X again closes it, as B from its top level does)
-      closeTransformMenu();
-      playTick();
-    }
-
-    // Select (View / Back / Share): Transform Axes, Local ↔ Global (what's held let go first, at the size it had)
-    if (pressedNow('view')) {
-      letGo();
-      onSelect('globalAxes');
-    }
-
-    // D-pad left / right: Undo / Redo (in a panel they set its sliders instead)
-    if (!padMenu.active && (pressedNow('left') || pressedNow('right'))) {
-      letGo();
-      onSelect(pad.left ? 'undo' : 'redo');
-    }
-
-    // Y: the Edit panel opened and stepped into, or (open) closed, as Start does Options
-    if (pressedNow('Y') && tools) {
-      if (tools.open) {
+    // X: the Object menu beside the selected object, the focus in it (what's held let go first); nothing selected, the
+    // Edit panel opened and stepped into; either open, X again closes it (as B from its top level does)
+    if (pressedNow('X')) {
+      if (transform) {
+        closeTransformMenu();
+        playTick();
+      } else if (!padMenu.active && target != null) {
+        letGo();
+        onTransform?.(target);
+      } else if (tools?.open) {
         onSelect(TOOLS_TOGGLE);
         if (padMenu.active && padMenu.panel === 'tools') unfocus();
-      } else {
+      } else if (tools) {
         letGo();
         Object.assign(padMenu, { active: true, panel: 'tools', id: null, clicked: false });
         onSelect(TOOLS_TOGGLE);
       }
     }
 
-    // LB / RB: the tool before / after, round the Tool dropdown (a disabled one, Paste with nothing copied, passed over)
-    if (pressedNow('LB') || pressedNow('RB')) {
-      const choices = tools?.items?.find((item) => item.id === 'tool')?.dropdown?.options ?? [];
-      const by = pad.RB ? 1 : -1;
-      const at = choices.findIndex((c) => c.selected);
-      for (let k = 1; k < choices.length; k++) {
-        const next = choices[(((at + by * k) % choices.length) + choices.length) % choices.length];
-        if (next.disabled) continue;
-        letGo();
-        onSelect(next.id);
-        break;
+    // Select (View / Back / Share) held, the right stick: orbit round the selected object (nothing selected: the scene's
+    // middle), as Shift with the mouse's right drag; the stick does nothing else meanwhile
+    if (pad.view && !padMenu.active && !getPicker()) {
+      if (pad.rs.x || pad.rs.y) {
+        viewOrbit.current = true;
+        if (controls) {
+          const pivot = (target != null && selectedCentre(target, registry, _orbitPivot)) || _orbitPivot.set(0, 0, 0);
+          orbitAbout(camera, controls, pivot, -pad.rs.x * LOOK_RATE * dt, pad.rs.y * LOOK_RATE * dt); // (as looking: right, the view swings right)
+          controls.update();
+        }
       }
+      pad.rs = { x: 0, y: 0 };
+    }
+    // Select pressed and let go without orbiting: Transform Axes, Local ↔ Global (what's held let go first, at the size it had)
+    if (!pad.view && was.current.view) {
+      if (!viewOrbit.current) {
+        letGo();
+        onSelect('globalAxes');
+      }
+      viewOrbit.current = false;
+    }
+
+    // D-pad left / right: Undo / Redo (in a panel they set its sliders instead)
+    if (!padMenu.active && (pressedNow('left') || pressedNow('right'))) {
+      letGo();
+      onSelect(pad.left ? 'undo' : 'redo');
     }
 
     // Start: Options opened and stepped into, or (open) closed
@@ -462,18 +502,24 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     } else if (padMenu.active) {
       // stepping through the Edit panel, or Options
       const panel = padMenu.panel === 'options' ? options : padMenu.panel === 'transform' ? transform : tools;
-      const list = panel ? focusables(panel) : [];
+      const list = panel ? focusables(panel, colsIn(padMenu.panel)) : [];
       let i = list.findIndex((f) => f.id === padMenu.id);
       if (i < 0) i = 0; // (just opened: its button, top left)
       const dy = step('y', (pad.down ? 1 : pad.up ? -1 : 0) || (pad.ls.y > MENU_TILT ? 1 : pad.ls.y < -MENU_TILT ? -1 : 0));
       if (dy && list.length) {
-        const next = (i + dy + list.length) % list.length; // (round from the bottom to the top, and back)
+        // (a dropdown's choices: up / down a row of its grid; else round from the bottom to the top, and back)
+        const next = gridStep(list, i, 0, dy) ?? (i + dy + list.length) % list.length;
         if (next !== i) playTick();
         i = next;
       }
       let at = list[i];
       const dx = step('x', (pad.right ? 1 : pad.left ? -1 : 0) || (pad.ls.x > MENU_TILT ? 1 : pad.ls.x < -MENU_TILT ? -1 : 0));
-      if (dx && at?.slider) {
+      if (dx && at?.cell) {
+        // a dropdown's choices: along the row
+        const next = gridStep(list, i, dx, 0);
+        if (next !== i) playTick();
+        at = list[(i = next)];
+      } else if (dx && at?.slider) {
         const { min, max, step: by, value } = at.slider;
         const v = THREE.MathUtils.clamp(+(value + dx * by).toFixed(4), min, max);
         if (v !== value) {
@@ -578,6 +624,8 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         } else {
           if (using && !hold.current && !holds.isHeld(target)) {
             const entry = registry.get(target);
+            // (Movable: Off: moved or turned, its outline a moment red, again while it's still tried)
+            if (entry?.def.movable === false && (pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || rise)) flashLocked(target);
             if (holds.take(target, PAD))
               hold.current = {
                 id: target,
@@ -632,15 +680,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       if (pressedNow('B') && tool !== 'select') onSelect(`${PICK_PREFIX}tool:0`); // (back to Select, the first tool)
       const pick = pressedNow('A') ? aimedId() : null;
       if (pick != null) {
-        if (tool === 'color')
-          onPaint?.(pick); // (painted the colour chosen)
-        else if (tool === 'setMaterial')
-          onRematerial?.(pick); // (made again of the material chosen)
-        else if (tool === 'copy')
-          onCopy?.(pick); // (copied, and Paste taken up)
-        else if (tool === 'delete')
-          onDelete?.(pick); // (taken away)
-        else setSelected(pick);
+        setSelected(pick);
         playTick();
       } else if (pressedNow('A') && place?.current) {
         place.current();
