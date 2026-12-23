@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import { Recovery } from './Recovery.jsx';
 import './styles.css';
+import './fastRaycast.js'; // (big meshes raycast through a tree)
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

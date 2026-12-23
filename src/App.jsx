@@ -14,7 +14,7 @@ import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory,
 import { openScene, saveScene } from './sceneFile.js';
 import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
 import { gyroName, gyroSupported, requestGyro, restoreGyro, subscribeGyro } from './gyro.js';
-import { gyroUse } from './Gamepad.jsx';
+import { gyroUse, orbitMode } from './Gamepad.jsx';
 import { axisSpace, modeLabel } from './Gizmo.jsx';
 import { getMenuFocus, subscribeMenuFocus } from './menuFocus.js';
 import { ColorPicker, cancelPicker, openPicker } from './ColorPicker.jsx';
@@ -202,9 +202,9 @@ const XR_RESOLUTION_KEY = 'physics-sandbox.xrResolution';
 const VSYNC_KEY = 'physics-sandbox.vsync';
 const ALLOW_KEY = 'physics-sandbox.allow';
 const NONE = Object.freeze([]); // (no kinds held back)
-const CONTROLS_KEY = 'physics-sandbox.controls'; // Controls → Gyro Turning, Gyro Sensitivity
+const CONTROLS_KEY = 'physics-sandbox.controls'; // Controls → Orbit, Gyro Turning, Gyro Sensitivity
 
-/** Controls, as last left: { gyroTurning, gyroSensitivity }. */
+/** Controls, as last left: { orbit ('user' | 'object'), gyroTurning, gyroSensitivity }. */
 function loadControls() {
   let saved = {};
   try {
@@ -212,7 +212,7 @@ function loadControls() {
   } catch {
     // (storage blocked or unreadable: the defaults)
   }
-  return { gyroTurning: saved.gyroTurning === true, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, saved.gyroSensitivity) };
+  return { orbit: saved.orbit === 'object' ? 'object' : 'user', gyroTurning: saved.gyroTurning === true, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, saved.gyroSensitivity) };
 }
 
 /** Scene's Allow toggles, as last left: { soft, jiggle, fluid, cloth, grains, particle }, each on unless switched off. */
@@ -381,7 +381,7 @@ function useViewerState() {
   const [accessibility, setAccessibility] = useState(loadAccessibility); // { volume, vibration, textSize, controllerGuide }
   useEffect(() => setVolume(accessibility.volume), [accessibility.volume]);
   useEffect(() => setVibration(accessibility.vibration), [accessibility.vibration]);
-  const [controls, setControls] = useState(loadControls); // { gyroTurning, gyroSensitivity }
+  const [controls, setControls] = useState(loadControls); // { orbit, gyroTurning, gyroSensitivity }
   useEffect(() => {
     try {
       localStorage.setItem(CONTROLS_KEY, JSON.stringify(controls));
@@ -533,6 +533,7 @@ function useViewerState() {
       dragTextSize,
       commitTextSize,
       toggleControllerGuide: () => setAccessibility((a) => ({ ...a, controllerGuide: !a.controllerGuide })),
+      toggleOrbit: () => setControls((c) => ({ ...c, orbit: c.orbit === 'object' ? 'user' : 'object' })),
       toggleGyroTurning: () => setControls((c) => ({ ...c, gyroTurning: !c.gyroTurning })),
       setGyroSensitivity: (v) => setControls((c) => ({ ...c, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, v) })),
       setXRResolution: (v) => setXRResolution(snapToSlider(XR_RESOLUTION, v)),
@@ -1072,16 +1073,18 @@ function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, 
  */
 function ActiveLabel({ tool, sbs }) {
   const [mode, setMode] = useState(null);
+  const [orbit, setOrbit] = useState(false);
   useEffect(() => {
     let frame;
     const tick = () => {
       setMode(attachingId() != null ? 'Attach' : modeLabel()); // (attach mode: Attach.jsx)
+      setOrbit(orbitMode.on); // (the gamepad's orbit mode: Gamepad.jsx)
       frame = requestAnimationFrame(tick);
     };
     tick();
     return () => cancelAnimationFrame(frame);
   }, []);
-  const label = <div className="active-label">{mode ?? tool}</div>;
+  const label = <div className="active-label">{mode ?? tool}{orbit && ' · Orbit'}</div>;
   if (!sbs) return label;
   // 3D: SBS: one in each eye, at the top of its half
   return (
@@ -1358,6 +1361,11 @@ export default function App() {
 
   const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { passthroughAvailable, views, phone, input, perf, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus } });
   gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
+  orbitMode.on = state.orbit === 'object'; // Controls → Orbit (the gamepad and the mouse read it: Gamepad.jsx, Scene.jsx)
+  orbitMode.toggle = () => {
+    orbitMode.on = !orbitMode.on; // (at once, for the frame before the menu's redrawn)
+    actions.toggleOrbit();
+  };
   gyroUse.sensitivity = state.gyroSensitivity;
   const tools = toolsPanel({ ...state, inXR });
   const pickerFor = useRef(null); // the colour picker opened by the Object menu's Color: that object's id (else the Color tool's)
@@ -1452,6 +1460,7 @@ export default function App() {
         },
       );
     else if (id === 'controllerGuide') actions.toggleControllerGuide();
+    else if (id === 'orbit') orbitMode.toggle();
     else if (id === 'gyroTurning') actions.toggleGyroTurning();
     else if (id === 'findGyro') {
       // the browser's device chooser (it needs this press: a gamepad's can't open it)

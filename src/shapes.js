@@ -470,11 +470,18 @@ function bowl() {
       pieces.push([...[R, r].flatMap((d) => [at(d, a0, b0), at(d, a0, b1), at(d, a1, b0), at(d, a1, b1)]), at(R, am, bm), at(R, am, b0), at(R, am, b1), at(R, a0, bm), at(R, a1, bm)]);
     }
   const volume = (2 / 3) * Math.PI * (R ** 3 - r ** 3);
+  // its mass spread (per kg): the centre of mass below the rim's middle, and the inertia about it
+  const below = (3 / 8) * (R ** 4 - r ** 4) / (R ** 3 - r ** 3);
+  const k = 0.4 * (R ** 5 - r ** 5) / (R ** 3 - r ** 3); // (about the rim's middle, any axis)
   return {
     id: 'hollowHemisphere',
     label: 'Hollow Hemisphere',
     geometry,
     surface,
+    // it collides as its surface's triangles (`trimesh`, its mass given as `spread`), not as the hull pieces:
+    // Rapier's hulls this thin let what rests on them sink through (water fell out through the bottom)
+    trimesh: trimeshOf(surface),
+    spread: { centre: [0, lift - below, 0], inertia: [k - below ** 2, k, k - below ** 2] },
     pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
     hull: pieces,
     distance: (p) => {
@@ -556,6 +563,14 @@ export function distanceOutside(id, p) {
  * (`scale`: how much bigger on average, the cube root of how much more volume).
  */
 const transformed = new Map();
+/** `geometry` as a trimesh collider's arrays: { vertices, indices }. */
+function trimeshOf(geometry) {
+  const vertices = new Float32Array(geometry.getAttribute('position').array);
+  const indices = geometry.index ? new Uint32Array(geometry.index.array) : Uint32Array.from({ length: vertices.length / 3 }, (_, i) => i);
+  return { vertices, indices };
+}
+
+const _tv = new THREE.Vector3();
 export function transformedShape(id, transform) {
   const key = `${id}:${transform.map((x) => x.toFixed(4)).join()}`;
   if (transformed.has(key)) return transformed.get(key);
@@ -572,6 +587,14 @@ export function transformedShape(id, transform) {
     half: -Math.min(...all.map((p) => p.y)),
     scale: Math.cbrt(det),
   };
+  if (shape.trimesh) {
+    // (its triangles moved the same way; its mass spread too, the inertia roughly, by the overall scale)
+    const vertices = shape.trimesh.vertices.slice();
+    for (let i = 0; i < vertices.length; i += 3) _tv.fromArray(vertices, i).applyMatrix3(m).toArray(vertices, i);
+    result.trimesh = { vertices, indices: shape.trimesh.indices };
+    const s2 = Math.cbrt(det) ** 2;
+    result.spread = { centre: _tv.fromArray(shape.spread.centre).applyMatrix3(m).toArray(), inertia: shape.spread.inertia.map((i) => i * s2) };
+  }
   if (transformed.size > 500) transformed.clear();
   transformed.set(key, result);
   return result;
@@ -596,7 +619,14 @@ const colliderWires = new Map();
 /** Shape `id`'s collider's edges (each convex piece's, as edgesOf's), in its own metres: Show Collision Mesh's. */
 export function colliderEdgesOf(id) {
   if (colliderWires.has(id)) return colliderWires.get(id);
-  const parts = shapeOf(id).hull.map((piece) => {
+  const shape = shapeOf(id);
+  if (shape.trimesh) {
+    // (one that collides as its triangles: their edges)
+    const e = edgesOfGeometry(shape.surface);
+    colliderWires.set(id, e);
+    return e;
+  }
+  const parts = shape.hull.map((piece) => {
     const g = new ConvexGeometry(piece);
     const e = edgesOfGeometry(g);
     g.dispose();

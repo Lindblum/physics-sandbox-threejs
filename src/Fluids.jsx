@@ -43,6 +43,7 @@ const SURFACE_MAX_HALF = 0.25; // m: the grid at most this far each way from its
 const SURFACE_MAX_POLYS = 40000;
 const SURFACE_MARGIN = 3; // droplet radii of room round them
 const SURFACE_SUBTRACT = 12; // (the metaballs' falloff: a droplet's field reaches √((80 + this) / this) ≈ 2.8 times its own radius, so neighbours merge)
+const SOFT_CCD = 0.02; // m: how far ahead each grain's contacts are looked for (Rapier's soft CCD)
 const GRAIN_BOX = 0.8; // sand: a grain's box, this times its radius from the centre to each face
 
 /** A faceted pebble, a dodecahedron knocked out of true, unit size. */
@@ -67,7 +68,7 @@ function surfaceLook(material, color) {
   if (!surfaceLooks.has(key)) {
     const look = color ? paintedLook(material, 0, color).clone() : lookMaterial(material); // (painted with the Color tool: that colour)
     look.map = look.normalMap = look.roughnessMap = look.emissiveMap = null;
-    if (color) look.color.set(color); // (no pattern to darken it here)
+    if (color) look.color.set(color).multiplyScalar(look.userData.colorScale ?? 1); // (no pattern to darken it here; a clear one's dimmed)
     surfaceLooks.set(key, look);
   }
   return surfaceLooks.get(key);
@@ -143,7 +144,8 @@ function Pour({ def, setBodies, onClick, onTake, smooth, detail, resolution, gra
         .setLinearDamping(granular ? 0.05 : 0.4)
         .setAngularDamping(granular ? 3 : 2)
         .setGravityScale(1 - AIR_DENSITY / material.density)
-        .setCanSleep(true);
+        .setCanSleep(true)
+        .setSoftCcdPrediction(SOFT_CCD); // (fast grains caught before they pass through thin walls: a bowl's)
       if (granular) desc.setRotation(new THREE.Quaternion().random()); // (each grain its own way round)
       if (def.linvel) desc.setLinvel(...def.linvel);
       const body = world.createRigidBody(desc);

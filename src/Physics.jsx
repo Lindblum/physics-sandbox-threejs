@@ -4,6 +4,7 @@ import {
   BallCollider,
   CoefficientCombineRule,
   ConvexHullCollider,
+  TrimeshCollider,
   CuboidCollider,
   CylinderCollider,
   RigidBody,
@@ -169,6 +170,9 @@ export function setLookQuality({ refraction, surfaceDetail }) {
 }
 export const onLooksChanged = (f) => lookListeners.add(f);
 
+/** Opacity from which a see-through material blends rather than refracts, and shows through glass by a stand-in (StandIns.jsx). */
+export const STAND_IN_OPACITY = 0.5;
+
 /**
  * A material's look as a three.js material: its colour (look `variant` of
  * VARIANTS, apart by its colour_variance), surface pattern (its bumps and
@@ -216,7 +220,7 @@ export function lookMaterial(material, { variant = 0, transmission = lookQuality
     look.emissiveIntensity = l.emissiveIntensity;
     if (maps?.emissiveMap) look.emissiveMap = maps.emissiveMap;
   }
-  if (transmission && l.transmission > 0) {
+  if (transmission && l.transmission > 0 && l.opacity < STAND_IN_OPACITY) {
     // (thick enough to bend what's behind it, as a 10 cm object does; tinted through its depth, glass green, ice blue)
     Object.assign(look, { transmission: l.transmission, thickness: 0.08 });
     if (l.attenuationColor) Object.assign(look, { attenuationColor: new THREE.Color(l.attenuationColor), attenuationDistance: l.attenuationDistance });
@@ -224,7 +228,12 @@ export function lookMaterial(material, { variant = 0, transmission = lookQuality
     // a clear one without Refraction (and in XR): its opacity dims what's behind it, but not what it mirrors,
     // which stays full strength, as on real glass (mixed by opacity, it would fade too); of its own colour,
     // only what light passing through doesn't make up for (clear glass shows none: lit, it would look milky)
-    look.color.multiplyScalar(l.opacity * (1 - l.transmission));
+    // Translucent ones (Flubber, Honey, Water, …: STAND_IN_OPACITY or more) look so with Refraction too: three's refraction
+    // shows only opaque things behind glass, so these get solid stand-ins drawn into it (StandIns.jsx), which they
+    // mustn't refract themselves (they'd look solid)
+    look.userData.colorScale = l.opacity * (1 - l.transmission);
+    if (l.opacity >= STAND_IN_OPACITY) look.userData.standIn = true;
+    look.color.multiplyScalar(look.userData.colorScale);
     Object.assign(look, {
       transparent,
       opacity: l.opacity,
@@ -322,6 +331,7 @@ export function paintedLook(material, variant, color) {
       look.color.set(color);
       const maps = look.map && materialMaps(material);
       if (maps) look.color.multiplyScalar(1 / maps.mean); // (as the table's colour: the pattern darkens on average)
+      if (look.userData.colorScale) look.color.multiplyScalar(look.userData.colorScale); // (a clear one's colour dimmed, as the table's is)
       if (look.sheen) look.sheenColor.copy(look.color);
       if (look.attenuationColor && look.transmission) look.attenuationColor.set(color);
       if (look.emissiveIntensity > 0 && look.emissive.getHex()) look.emissive.set(color); // (a glowing one glows that colour too)
@@ -481,6 +491,21 @@ function Colliders({ shape, transform, surface }) {
   // (a ball only made bigger or smaller: still a true ball)
   const scale = shape.id === 'sphere' && transform ? uniformScale(transform) : null;
   if (scale) return <BallCollider args={[SPHERE_RADIUS * scale]} {...surface} />;
+  if (shape.trimesh) {
+    // (its triangles, its mass given: a trimesh has no volume of its own to weigh)
+    const t = transform ? transformedShape(shape.id, transform) : shape;
+    const { density, ...rest } = surface;
+    const mass = density * t.volume;
+    const [cx, cy, cz] = t.spread.centre;
+    const [ix, iy, iz] = t.spread.inertia;
+    return (
+      <TrimeshCollider
+        args={[t.trimesh.vertices, t.trimesh.indices]}
+        {...rest}
+        massProperties={{ mass, centerOfMass: { x: cx, y: cy, z: cz }, principalAngularInertia: { x: ix * mass, y: iy * mass, z: iz * mass }, angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 } }}
+      />
+    );
+  }
   if (transform) return hulls(transformedShape(shape.id, transform).pieces);
   if (shape.id === 'cube') return <CuboidCollider args={[CUBE_SIZE / 2, CUBE_SIZE / 2, CUBE_SIZE / 2]} {...surface} />;
   if (shape.id === 'sphere') return <BallCollider args={[SPHERE_RADIUS]} {...surface} />;

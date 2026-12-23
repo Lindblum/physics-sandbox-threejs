@@ -493,7 +493,9 @@ export function focusables(panel, colsOf = () => null) {
       // (in a flow list: a cell each; two halves, side by side, share one)
       const second = item.half && pairing;
       pairing = item.half && !pairing && Boolean(items[k + 1]?.half);
-      const cell = panel.flow ? { grid: `${panel.id}:list:${listId}`, row, col, ...(second && { x: true }) } : null;
+      // (elsewhere only halves: two side by side step left / right, and up / down keep to their side; the rest keep
+      // left / right for their sliders)
+      const cell = panel.flow || item.half ? { grid: `${panel.id}:list:${listId}`, row, col, ...(second && { x: true }) } : null;
       if (!item.disabled && !item.readout) out.push({ id: item.id, parent, slider: item.slider, ...(cell && { cell }) });
       const open = item.dropdown?.open || item.group?.open;
       if (!pairing) next();
@@ -600,15 +602,15 @@ export function menuItems(state, env) {
   });
   // Controls: the gyro's settings, then a drawing of what the input last touched does (controlsGuide.js)
   const input = env.input ?? 'mk';
-  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['gyroTurning', 'findGyro', 'gyroSensitivity']);
+  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['orbit', 'gyroTurning', 'findGyro', 'gyroSensitivity']);
   if (controls.group.open) controls.group.guide = controlsGuide(input, CONTROLS);
   return [
     group('file', 'File', 'file', ['new', 'open', 'save']),
     group('physics', 'Scene', 'scene', ['gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset', 'clear']),
-    group('performance', 'Performance', 'load', ['load']),
     controls,
     group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
+    group('performance', 'Performance', 'load', ['load']), // (last: after the shared groups)
   ];
 }
 
@@ -632,7 +634,18 @@ function settingsById(state, env) {
         perf.heavy ? ' Heavy: new liquids, sand, cloth, soft bodies and gases are held back until it eases' : ' Over 70% for a second, new liquids, sand, cloth, soft bodies and gases are held back'
       }`,
     },
-    // --- Controls: a gamepad's gyro turns and tilts the view, beside the right stick (gyro.js; as earth-threejs) ---
+    // --- Controls: what the view turns round (Gamepad.jsx's orbitMode), then a gamepad's gyro beside the right stick (gyro.js; as earth-threejs) ---
+    {
+      id: 'orbit',
+      label: `Orbit: ${state.orbit === 'object' ? 'Object' : 'User'}`,
+      icon: state.orbit === 'object' ? 'orbitObject' : 'orbitUser',
+      disabled: inXRView,
+      title: inXRView
+        ? 'Not in XR'
+        : state.orbit === 'object'
+          ? 'The right stick and right-drag orbit round the selected object (none: the middle). R3 or Select switches it'
+          : 'The right stick and right-drag turn the view round you, where you stand. R3 or Select switches it',
+    },
     {
       id: 'gyroTurning',
       label: `Gyro Turning: ${state.gyroTurning ? 'On' : 'Off'}`,
@@ -779,18 +792,21 @@ function settingsById(state, env) {
     { id: 'clear', label: 'Clear Objects', icon: 'eraser', half: true, title: 'Every object gone but the platform (Undo brings them back)' },
     {
       id: 'reflections',
+      half: true,
       label: `Reflections: ${state.reflections ? 'On' : 'Off'}`,
       icon: state.reflections ? 'reflectionsOn' : 'reflectionsOff',
       title: 'On: objects mirror their surroundings, metals most. Off: lit by the lights alone (faster)',
     },
     {
       id: 'grid',
+      half: true, // (Show Grid to Surface Detail two to a row)
       label: `Show Grid: ${state.grid ? 'On' : 'Off'}`,
       icon: state.grid ? 'gridOn' : 'gridOff',
       title: 'Thin grey lines every 10 cm through the space over the disc, up to 2 m: to judge sizes and distances',
     },
     {
       id: 'collisionMesh',
+      half: true,
       label: `Show Collision Mesh: ${state.collisionMesh ? 'On' : 'Off'}`,
       icon: state.collisionMesh ? 'collisionOn' : 'collisionOff',
       title: 'Each object\'s collider, the shape it bumps with, in purple lines: dashed where its surface hides them',
@@ -798,24 +814,28 @@ function settingsById(state, env) {
     // the effects that cost the most, each to be turned down where frames run short (in XR most of all)
     {
       id: 'refraction',
+      half: true,
       label: `Refraction: ${state.refraction ? 'On' : 'Off'}`,
       icon: state.refraction ? 'refractionOn' : 'refractionOff',
       title: 'On: glass, water, ice and the like bend what is seen through them, by their index of refraction (not in XR). Off: plainly see-through (faster)',
     },
     {
       id: 'shadows',
+      half: true,
       label: `Shadows: ${state.shadows ? 'On' : 'Off'}`,
       icon: state.shadows ? 'shadowsOn' : 'shadowsOff',
       title: "The sun's shadows (faster off)",
     },
     {
       id: 'glowLights',
+      half: true,
       label: `Glow Lights: ${state.glowLights ? 'On' : 'Off'}`,
       icon: state.glowLights ? 'glowOn' : 'glowOff',
       title: 'Glowing things (lava, fire, kryptonite...) light what is around them. Off: they still glow (faster)',
     },
     {
       id: 'surfaceDetail',
+      half: true,
       label: `Surface Detail: ${state.surfaceDetail ? 'On' : 'Off'}`,
       icon: state.surfaceDetail ? 'detailOn' : 'detailOff',
       title: "The materials' bumps and patches of shine (grain, hammering, cracks...). Off: smooth (faster)",
@@ -892,7 +912,7 @@ function labelSets(env) {
   for (const flag of [false, true])
     for (const background of backgrounds)
       for (const view of env.views)
-        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10, gyroTurning: flag, gyroSensitivity: 1, globalAxes: flag }, env))) {
+        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10, orbit: flag ? 'object' : 'user', gyroTurning: flag, gyroSensitivity: 1, globalAxes: flag }, env))) {
           labels.add(item.label);
           if (item.slider) sliderNames.add(splitLabel(item.label).name);
           if (item.half) halfNames.add(splitLabel(item.label).name);

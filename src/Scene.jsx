@@ -25,7 +25,8 @@ import { Fluids } from './Fluids.jsx';
 import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
 import { SideBySide, sbsEyes } from './SideBySide.jsx';
-import { GamepadControls, focusMenu, look, orbitAbout, placeSize, selectedCentre, turnHeld } from './Gamepad.jsx';
+import { StandIns } from './StandIns.jsx';
+import { GamepadControls, focusMenu, look, orbitAbout, orbitMode, placeSize, selectedCentre, turnHeld } from './Gamepad.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { getLastInput } from './controlsGuide.js';
@@ -1236,7 +1237,7 @@ const _zoomOffset = new THREE.Vector3();
 
 const MOUSE_LOOK = Math.PI; // radians turned for a drag the canvas's height
 /**
- * The mouse's right drag (off any object: one under it turns that) looks round as the gamepad's right stick
+ * The mouse's right drag (off any object: one under it turns that), with Controls → Orbit: User, looks round as the gamepad's right stick
  * does: the view turned where it stands (the point looked at swung round the camera), not orbited round
  * what it looks at. Across: about the world's up; up / down: tipped, no further than straight up or down.
  * Inverted from the stick: dragging right turns left, dragging up looks down (the world pulled round with the mouse).
@@ -1278,8 +1279,9 @@ function MouseLook({ selected, registry, pointed }) {
       const dy = e.clientY - last.y;
       last = { x: e.clientX, y: e.clientY };
       if (!controls.enabled || (!dx && !dy)) return; // (an object's being turned instead)
-      if (e.shiftKey) {
-        // Shift: orbit round the selected object, or the scene's origin with nothing selected
+      if (e.shiftKey !== orbitMode.on) {
+        // Controls → Orbit: Object (or, User, with Shift; Object with Shift: looks): orbit round the selected object, or
+        // the scene's origin with nothing selected
         const pivot = selectedCentre(sel.current.selected, sel.current.registry, _pivot) ?? _pivot.set(0, 0, 0);
         orbitAbout(camera, controls, pivot, -dx * k, dy * k);
       } else look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
@@ -1743,7 +1745,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
     setBodies((list) => list.map((b) => (b.id === id ? next : b)));
     return next;
   };
-  if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial, registry, holds }; // (for tests)
+  if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial, registry, holds, gl: glForMenu }; // (for tests)
   const [handlers, , click] = useTools({
     remove,
     paint,
@@ -1837,6 +1839,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       {inSession && <ChestLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
       {transform && !immersive && <TransformPlacement registry={registry} id={getTransformMenu()} />}
       {transform && inSession && <TransformXRPlacement registry={registry} id={getTransformMenu()} groupRef={transformPanelRef} />}
+      <StandIns />
       <GamepadControls
         enabled={!inSession && !state.handheld}
         tool={state.tool}

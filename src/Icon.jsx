@@ -36,6 +36,7 @@ import cloud from 'lineicons/assets/svgs/regular/cloud-2.svg?raw';
 import waterDrop from 'lineicons/assets/svgs/regular/water-drop-1.svg?raw';
 import shirt from 'lineicons/assets/svgs/regular/shirt-1.svg?raw';
 import { SHAPES } from './shapes.js';
+import { orbitObject, orbitUser } from './orbitIcons.js';
 
 // Lineicons ship with a fixed fill; recolour to follow the surrounding text
 // and size to the font.
@@ -274,6 +275,8 @@ ${vibrationBody}
 </svg>`;
 
 const ICONS = {
+  orbitUser, // Controls → Orbit: User
+  orbitObject, // Controls → Orbit: Object
   attach,
   detach,
   copy,

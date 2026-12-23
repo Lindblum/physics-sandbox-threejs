@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier } from '@react-three/rapier';
+import { queryable } from './worldQueries.js';
 import * as THREE from 'three';
 import { floor, overFloor } from './Physics.jsx';
 
@@ -37,21 +38,26 @@ export function CameraBounds({ enabled, registry }) {
   useEffect(() => {
     if (!enabled) return;
     /** The rigid bodies the camera can't pass through: each object's (the platform's too) that collides with everything. */
-    const solidBodies = () => {
+    // the solid objects' colliders, by handle: the queries' filters test only these, never calling into
+    // the physics for a collider's body (one React has just taken away, as it does on starting, makes
+    // Rapier panic: `unreachable`, the world broken after)
+    const solidColliders = () => {
       const handles = new Set();
       for (const entry of registry.values()) {
         const body = entry.body.current;
-        if (body && (entry.material.collides ?? 'all') === 'all') handles.add(body.handle);
+        if (!body || !world.getRigidBody(body.handle) || (entry.material.collides ?? 'all') !== 'all') continue;
+        for (let i = 0, n = body.numColliders(); i < n; i++) handles.add(body.collider(i).handle);
       }
       return handles;
     };
     last.current = null;
     cameraBounds.keepOut = (position) => {
       _moved.set(0, 0, 0);
-      const solid = solidBodies();
+      const solid = solidColliders();
       // the way from where it was: stopped short of the first solid thing it would pass into
       const from = last.current;
-      if (from) {
+      const ask = queryable(world); // (not while the physics hasn't caught up with objects made or taken away: Rapier panics)
+      if (from && ask) {
         _way.subVectors(position, from);
         const length = _way.length();
         if (length > 1e-6 && length <= SWEEP_MAX) {
@@ -64,7 +70,7 @@ export function CameraBounds({ enabled, registry }) {
             undefined,
             undefined,
             undefined,
-            (collider) => solid.has(collider.parent()?.handle),
+            (collider) => solid.has(collider?.handle),
           );
           const toi = hit?.timeOfImpact ?? hit?.toi;
           if (toi != null && toi > 0 && toi - RADIUS < length) {
@@ -81,7 +87,7 @@ export function CameraBounds({ enabled, registry }) {
         position.y = floor.top + RADIUS;
       }
       // the objects (and the disc's sides and underside)
-      for (let pass = 0; pass < PASSES; pass++) {
+      for (let pass = 0; ask && pass < PASSES; pass++) {
         const hit = world.projectPoint(
           position,
           false, // (onto the surface, inside or out, so there's a way out)
@@ -89,7 +95,7 @@ export function CameraBounds({ enabled, registry }) {
           undefined,
           undefined,
           undefined,
-          (collider) => solid.has(collider.parent()?.handle),
+          (collider) => solid.has(collider?.handle),
         );
         if (!hit) break;
         _point.set(hit.point.x, hit.point.y, hit.point.z);

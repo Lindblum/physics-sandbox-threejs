@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { attach, attachTarget, attachingId, stopAttach } from './Attach.jsx';
-import { MENU_TOGGLE, PICK_PREFIX, TOOLS_TOGGLE, focusables, gridStep, slideEndId, slideId } from './menu.js';
+import { MENU_TOGGLE, TOOLS_TOGGLE, TOOL_PREFIX, focusables, gridStep, slideEndId, slideId } from './menu.js';
 import { playTick } from './sound.js';
 import { flashLocked } from './Physics.jsx';
 import { takeGyro } from './gyro.js';
@@ -83,6 +83,15 @@ const BUTTON = {
 
 /** Controls → Gyro Turning, as App.jsx last drew it: { on (and a gyro found, windowed), sensitivity }. */
 export const gyroUse = { on: false, sensitivity: 1 };
+/** Controls → Orbit: Object (`on`), else User: the right stick (and the mouse's right drag) orbits round the selected
+ *  object (none: the scene's middle) instead of looking round. R3 (outside Grab / Scale / Rotate) or a tap of Select
+ *  switches it, as the menu's toggle does (`toggle`, set by App.jsx: the setting, saved). Shown on the active label. */
+export const orbitMode = {
+  on: false,
+  toggle() {
+    this.on = !this.on;
+  },
+};
 
 /**
  * Where the gamepad has stepped into a panel: { active, panel ('tools': the Edit panel, or 'options'), id } (id null: its first item).
@@ -368,6 +377,8 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
 
   useFrame((state, dt) => {
     if (import.meta.env.DEV) window.__camera = camera; // (for tests)
+    // the item with the focus lit once it's drawn (a panel opened with its focus, as the Object menu by X, is drawn a frame later)
+    if (padMenu.active && padMenu.id != null && !document.querySelector(`${stackOf(padMenu.panel)} [data-pad-focus]`)) light(padMenu.id, padMenu.panel);
     // the focused panel closed (its toggle clicked, Escape, …): the focus goes with it
     const open = { tools: Boolean(tools?.open), options: Boolean(options?.open), transform: Boolean(transform) };
     if (padMenu.active && wasOpen.current[padMenu.panel] && !open[padMenu.panel]) unfocus();
@@ -459,11 +470,17 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
     }
 
-    // Select (View / Back / Share) held, the right stick: orbit round the selected object (nothing selected: the scene's
-    // middle), as Shift with the mouse's right drag; the stick does nothing else meanwhile
-    if (pad.view && !padMenu.active && !getPicker()) {
+    // R3 outside Grab / Scale / Rotate (where it steps the axis lock): orbit mode on / off
+    if (pressedNow('R3') && gizmoMode.mode == null && !padMenu.active && !getPicker()) {
+      orbitMode.toggle();
+      letGo();
+      playTick();
+    }
+    // Orbit mode on, or Select (View / Back / Share) held, the right stick: orbit round the selected object (nothing
+    // selected: the scene's middle), as Shift with the mouse's right drag; the stick does nothing else meanwhile
+    if ((pad.view || orbitMode.on) && !padMenu.active && !getPicker()) {
       if (pad.rs.x || pad.rs.y) {
-        viewOrbit.current = true;
+        if (pad.view) viewOrbit.current = true;
         if (controls) {
           const pivot = (target != null && selectedCentre(target, registry, _orbitPivot)) || _orbitPivot.set(0, 0, 0);
           orbitAbout(camera, controls, pivot, -pad.rs.x * LOOK_RATE * dt, pad.rs.y * LOOK_RATE * dt); // (as looking: right, the view swings right)
@@ -472,11 +489,16 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
       pad.rs = { x: 0, y: 0 };
     }
-    // Select pressed and let go without orbiting: Transform Axes, Local ↔ Global (what's held let go first, at the size it had)
+    // Select tapped (let go without orbiting): in Grab / Scale / Rotate, Transform Axes, Local ↔ Global (what's held let
+    // go first, at the size it had); otherwise orbit mode on / off, as R3
     if (!pad.view && was.current.view) {
       if (!viewOrbit.current) {
         letGo();
-        onSelect('globalAxes');
+        if (gizmoMode.mode != null) onSelect('globalAxes');
+        else {
+          orbitMode.toggle();
+          playTick();
+        }
       }
       viewOrbit.current = false;
     }
@@ -555,8 +577,8 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         if (pressedNow('B')) stopAttach();
         else if (attachTarget() != null) attach.now();
         playTick();
-      } else if (pressedNow('R3')) {
-        // the frame's axis lock: all → X → Y → Z → all (what's held let go first, keeping its size so far)
+      } else if (pressedNow('R3') && gizmoMode.mode != null) {
+        // Grab / Scale / Rotate (their axes shown): the frame's axis lock: all → X → Y → Z → all (what's held let go first, keeping its size so far)
         letGo();
         cycleAxisLock();
         playTick();
@@ -677,7 +699,10 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
     } else {
       // you: moved and looking round
-      if (pressedNow('B') && tool !== 'select') onSelect(`${PICK_PREFIX}tool:0`); // (back to Select, the first tool)
+      if (pressedNow('B') && tool !== 'select') {
+        // B: out of Add Object or Paste, back to Select (the Tool dropdown this picked from is gone)
+        onSelect(`${TOOL_PREFIX}select`); // (its tick: onSelect's)
+      }
       const pick = pressedNow('A') ? aimedId() : null;
       if (pick != null) {
         setSelected(pick);
