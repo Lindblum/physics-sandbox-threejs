@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { attach, attachTarget, attachingId, stopAttach } from './Attach.jsx';
+import { PERFORMANCE_TOGGLE } from './perf.js';
 import { MENU_TOGGLE, TOOLS_TOGGLE, TOOL_PREFIX, focusables, gridStep, slideEndId, slideId } from './menu.js';
 import { playTick } from './sound.js';
 import { flashLocked } from './Physics.jsx';
@@ -330,6 +331,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
   useEffect(() => {
     if (!enabled) return;
     const onDown = (e) => {
+      if (e.target instanceof Element && e.target.closest('[data-panel="performance"]')) return; // (it never takes the focus, nor from another menu: opened and closed without pausing)
       const stack = e.target instanceof Element && e.target.closest('.hud-stack');
       if (!stack) {
         if (padMenu.active) unfocus();
@@ -525,6 +527,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       // stepping through the Edit panel, or Options
       const panel = padMenu.panel === 'options' ? options : padMenu.panel === 'transform' ? transform : tools;
       const list = panel ? focusables(panel, colsIn(padMenu.panel)) : [];
+      if (padMenu.panel === 'options') list.push({ id: PERFORMANCE_TOGGLE, parent: null }); // (the Performance panel's button, beneath Options: the pad's way to it)
       let i = list.findIndex((f) => f.id === padMenu.id);
       if (i < 0) i = 0; // (just opened: its button, top left)
       const dy = step('y', (pad.down ? 1 : pad.up ? -1 : 0) || (pad.ls.y > MENU_TILT ? 1 : pad.ls.y < -MENU_TILT ? -1 : 0));

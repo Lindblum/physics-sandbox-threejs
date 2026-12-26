@@ -4,7 +4,7 @@ import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // The shapes the Tools make, real size: a 10 cm cube, a 10 cm ball, a
-// cylinder 10 cm across and tall, a ring 14 cm across, a helix (a coil of three turns) 9.6 cm across
+// cylinder 10 cm across and tall (and a hollow one, a tube with a 6 mm wall), a ring 14 cm across, a helix (a coil of three turns) 9.6 cm across
 // and 12 cm tall, a bowl (a hollow
 // hemisphere) 14 cm across, and polyhedra 15 cm
 // across their points. Each:
@@ -26,6 +26,7 @@ export const SPHERE_RADIUS = 0.05; // m
 export const CYLINDER = { radius: 0.05, height: 0.1 }; // m
 export const TORUS = { radius: 0.05, tube: 0.02 }; // m: the ring's, and its tube's (lying flat)
 export const HELIX = { radius: 0.04, tube: 0.008, pitch: 0.035, turns: 3, pieces: 12 }; // m: a coil's radius (to its tube's middle), tube, rise a turn; its turns, and its collider's pieces a turn
+export const TUBE = { radius: 0.05, height: 0.1, wall: 0.006, around: 16 }; // m: a hollow cylinder's outside radius, height and wall; its collider's sides round it
 export const BOWL = { radius: 0.07, wall: 0.006, bands: 6, around: 12 }; // m: a hollow hemisphere's outside radius and wall; its collider's pieces, bands down from the rim × round it
 const POLY_RADIUS = 0.075; // m from the centre to the farthest point
 const RING_PIECES = 16; // short tubes round the ring, each convex
@@ -424,6 +425,65 @@ function helix() {
 }
 
 /**
+ * A hollow cylinder, a tube open at both ends: TUBE's size, its wall TUBE.wall thick, flat rims. It collides
+ * as its surface's triangles (as the bowl: Rapier's hulls this thin let things sink through).
+ */
+function hollowTube() {
+  const { radius: R, height: h, wall: t, around } = TUBE;
+  const r = R - t;
+  const y0 = -h / 2;
+  const y1 = h / 2;
+  // four lathes (each its own normals, so the rims' corners stay sharp), the profile round so they face out
+  const profiles = [
+    [[R, y0], [R, y1], h], // outside, up
+    [[R, y1], [r, y1], t], // the top rim, inward
+    [[r, y1], [r, y0], h], // inside, down
+    [[r, y0], [R, y0], t], // the bottom rim, outward
+  ];
+  const lathe = ([a, b, along], n, uvs) => {
+    const g = new THREE.LatheGeometry([new THREE.Vector2(...a), new THREE.Vector2(...b)], n);
+    if (!uvs) return g.deleteAttribute('uv').deleteAttribute('normal');
+    const uv = g.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2 * Math.PI * R, uv.getY(i) * along); // (in metres)
+    return g;
+  };
+  const geometry = mergeGeometries(profiles.map((p) => lathe(p, 48, true)));
+  const surface = mergeGeometries(profiles.map((p) => lathe(p, around, false)));
+  const at = (d, a, y) => v3(d * Math.cos(a), y, d * Math.sin(a));
+  const pieces = Array.from({ length: around }, (_, j) => {
+    const a0 = (2 * Math.PI * j) / around;
+    const a1 = (2 * Math.PI * (j + 1)) / around;
+    const am = (a0 + a1) / 2;
+    return [...[R, r].flatMap((d) => [at(d, a0, y0), at(d, a1, y0), at(d, a0, y1), at(d, a1, y1)]), at(R, am, y0), at(R, am, y1)];
+  });
+  const volume = Math.PI * (R * R - r * r) * h;
+  const sq = R * R + r * r;
+  return {
+    id: 'hollowCylinder',
+    label: 'Hollow Cylinder',
+    geometry,
+    surface,
+    trimesh: trimeshOf(surface),
+    // its mass spread (per kg): centred, the inertia about its middle
+    spread: { centre: [0, 0, 0], inertia: [(3 * sq + h * h) / 12, sq / 2, (3 * sq + h * h) / 12] },
+    pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
+    hull: pieces,
+    distance: (p) => {
+      const dr = Math.abs(Math.hypot(p.x, p.z) - (r + t / 2)) - t / 2;
+      const dy = Math.abs(p.y) - h / 2;
+      return Math.hypot(Math.max(dr, 0), Math.max(dy, 0)) + Math.min(Math.max(dr, dy), 0);
+    },
+    half: h / 2,
+    volume,
+    radius: Math.hypot(R, h / 2),
+    size: Math.cbrt(volume),
+    area: 2 * R * h,
+    drag: 0.9,
+    icon: svg('M5 6.5c0 1.5 3.1 2.75 7 2.75s7-1.25 7-2.75S15.9 3.75 12 3.75 5 5 5 6.5ZM8 6.5c0 .7 1.8 1.25 4 1.25s4-.55 4-1.25-1.8-1.25-4-1.25-4 .55-4 1.25ZM5 6.5v11c0 1.5 3.1 2.75 7 2.75s7-1.25 7-2.75v-11'),
+  };
+}
+
+/**
  * A hollow hemisphere, a bowl: open at the top, its wall BOWL.wall thick, a flat rim. Centred on its
  * box (the rim R/2 above the centre, the bottom R/2 below). Collides as pieces of its wall (bands down
  * from the rim, cut round it), each convex.
@@ -510,6 +570,7 @@ export const SHAPES = Object.fromEntries(
     cylinder(),
     torus(),
     helix(),
+    hollowTube(),
     bowl(),
     convex('tetrahedron', 'Tetrahedron', pointsOf(new THREE.TetrahedronGeometry(1))),
     convex('octahedron', 'Octahedron', pointsOf(new THREE.OctahedronGeometry(1))),

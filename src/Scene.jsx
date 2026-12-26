@@ -12,7 +12,7 @@ import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
 import { XRPanel } from './XRMenuPanel.jsx';
 import { Probes, useControllerGrips } from './Grab.jsx';
-import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS, TOOL_PREFIX } from './menu.js';
+import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS, TOOLS_TOGGLE, TOOL_PREFIX, VIEW_ICONS } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
 import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, flashLocked, isFlashing, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
@@ -32,7 +32,9 @@ import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { getLastInput } from './controlsGuide.js';
 import { record } from './history.js';
 import { playTick } from './sound.js';
+import { getPicker } from './ColorPicker.jsx';
 import { AttachMode, Attachments, attach, attachTarget, attachingId, startAttach, stopAttach, useAttaching } from './Attach.jsx';
+import { drawHeaderLabel, headerIcons } from './headerLabel.js';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -547,7 +549,7 @@ const TAIL_SHORT_M = 0.012; // ...its tip this far from the object's side (the g
 const _ctxMid = new THREE.Vector3();
 const _ctxTip = new THREE.Vector3();
 
-const LABEL_AHEAD = 0.3; // the chest label (XR): m before the head...
+const LABEL_AHEAD = 0.3; // the Header Label in XR, by the chest: m before the head...
 const LABEL_DOWN = 0.5; // ...m below the eyes...
 const LABEL_FOLLOW = 4; // ...swinging round after the way the head faces, this much per second (archery-threejs's plaque)
 const LABEL_SIZE = [0.2, 0.075]; // m
@@ -556,11 +558,11 @@ const _lblDir = new THREE.Vector3();
 const _lblScale = new THREE.Vector3();
 
 /**
- * In XR, what's in hand (the selected object's transform mode, else tool `tool`) on a small plaque low in
- * front of the chest, turned to the eyes, as archery-threejs shows its course. Life size for the player
- * (`origin`'s scale).
+ * The Header Label in XR (headerLabel.js): the View Mode's icon (`view`), then what's in hand (the selected
+ * object's transform mode, else tool `tool`), on a small plaque low in front of the chest, turned to the eyes,
+ * as archery-threejs's. Life size for the player (`origin`'s scale).
  */
-function ChestLabel({ origin, tool }) {
+function XRHeaderLabel({ origin, tool, view }) {
   const gl = useThree((s) => s.gl);
   const plaque = useMemo(() => {
     const canvas = document.createElement('canvas');
@@ -584,20 +586,11 @@ function ChestLabel({ origin, tool }) {
   useFrame((_, delta) => {
     if (!gl.xr.isPresenting) return;
     const text = modeLabel() ?? tool;
-    if (text !== plaque.text) {
-      plaque.text = text;
-      const { canvas } = plaque;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.beginPath();
-      ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, 28);
-      ctx.fillStyle = 'rgba(12, 16, 28, 0.85)';
-      ctx.fill();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 64px system-ui, sans-serif';
-      ctx.fillText(text, canvas.width / 2, canvas.height * 0.52, canvas.width - 40);
+    const icons = headerIcons({ view }); // (Orbit and Gyro Turning are windowed only)
+    const key = `${icons.join()}|${text}`;
+    if (key !== plaque.text) {
+      plaque.text = key;
+      drawHeaderLabel(plaque.canvas, { icons, lines: [text] }, () => (plaque.text = null)); // (an icon loaded: drawn again)
       plaque.texture.needsUpdate = true;
     }
     const cam = gl.xr.getCamera();
@@ -1662,17 +1655,17 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       canvas.removeEventListener('pointerup', onUp);
     };
   }, [glForEmpty, immersive, pointed]);
-  // the mouse's right click (not a drag: that orbits, or turns the object): the menu, for the object under it (or the one selected)
+  // the mouse's right click (not a drag: that orbits, or turns the object): the menu, for the object under it (or the one selected); neither: the Edit panel
   const rightClick = useRef();
-  rightClick.current = { open: openTransform, selected };
+  rightClick.current = { open: openTransform, selected, toolsOpen: state.toolsOpen, onSelect };
   const glForMenu = useThree((s) => s.gl);
   useEffect(() => {
     if (immersive) return;
     const canvas = glForMenu.domElement;
     let down = null;
-    let wasOpen = false; // the Object menu open as the button went down (a press outside it closes it: App.jsx)
+    let wasOpen = false; // the Object menu or the Edit panel open as the button went down (a press outside closes it: App.jsx, Gamepad.jsx)
     const onFirst = (e) => {
-      if (e.button === 2) wasOpen = getTransformMenu() != null; // (window, capture: before anything closes it)
+      if (e.button === 2) wasOpen = getTransformMenu() != null || rightClick.current.toolsOpen; // (window, capture: before anything closes it)
     };
     const onDown = (e) => {
       if (e.button === 2) down = { x: e.clientX, y: e.clientY };
@@ -1682,11 +1675,15 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       down = null;
       if (moved > CLICK_SLOP) return;
-      const { open, selected } = rightClick.current;
+      const { open, selected, onSelect } = rightClick.current;
       const on = pointed.get(e.pointerId);
       // (the menu open, a right click off any object only closes it: not opened again for the one selected)
       if (wasOpen && on == null) return;
       if (open(on ?? selected)) focusMenu('transform', TRANSFORM.close);
+      else if (!wasOpen && !getPicker()) {
+        focusMenu('tools', TOOLS_TOGGLE);
+        onSelect(TOOLS_TOGGLE);
+      }
     };
     const noMenu = (e) => e.preventDefault(); // (not the browser's own)
     window.addEventListener('pointerdown', onFirst, true);
@@ -1700,6 +1697,31 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       canvas.removeEventListener('contextmenu', noMenu);
     };
   }, [glForMenu, immersive, pointed]);
+  // E, as the gamepad's X: the selected object's Edit menu, or (nothing selected) the Edit panel, opened with the focus; either open, closed
+  const editKey = useRef();
+  editKey.current = { open: openTransform, selected, toolsOpen: state.toolsOpen, onSelect };
+  useEffect(() => {
+    if (immersive) return;
+    const onKey = (e) => {
+      if (e.code !== 'KeyE' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || getPicker()) return;
+      if (e.target.closest?.('input, select, textarea')) return;
+      e.preventDefault();
+      const { open, selected, toolsOpen, onSelect } = editKey.current;
+      if (getTransformMenu() != null) {
+        closeTransformMenu();
+        playTick();
+      } else if (toolsOpen) onSelect(TOOLS_TOGGLE);
+      else if (open(selected)) {
+        focusMenu('transform', TRANSFORM.close);
+        playTick();
+      } else {
+        focusMenu('tools', TOOLS_TOGGLE);
+        onSelect(TOOLS_TOGGLE);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [immersive]);
 
   const paint = (id, color = state.paintColor) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color } : b)));
   // Set Material: the object made again where it is, as it's turned, of the material chosen (or a random one):
@@ -1769,12 +1791,13 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   const menuPanel = useRef(null);
   const viewPanel = useRef(null);
   const toolsPanel = useRef(null);
+  const performanceRef = useRef(null);
   const transformPanelRef = useRef(null);
-  const panelRefs = useMemo(() => ({ menu: menuPanel, view: viewPanel, tools: toolsPanel, transform: transformPanelRef }), []);
-  const { options, view, tools, transform } = panels;
+  const panelRefs = useMemo(() => ({ menu: menuPanel, view: viewPanel, tools: toolsPanel, performance: performanceRef, transform: transformPanelRef }), []);
+  const { options, view, tools, transform, performance: performancePanel } = panels;
   // the panels' templates by dock key, for the sticks, and what they've lit in each
   const menus = useRef(null);
-  menus.current = { menu: options, view, tools, transform };
+  menus.current = { menu: options, view, tools, performance: performancePanel, transform };
   const [stickFocus, setStickFocus] = useState({});
   return (
     <>
@@ -1836,7 +1859,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       {state.tool === 'select' && selected != null && !registry.has(selected) && <SelectedRim id={selected} />}
       {/* (mounted in XR too: it keeps the probes' ripples moving) */}
       {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} platform={false} />}
-      {inSession && <ChestLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} />}
+      {inSession && <XRHeaderLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={VIEW_ICONS[state.view] && state.view.startsWith('phone') ? VIEW_ICONS[state.view] : 'vr'} />}
       {transform && !immersive && <TransformPlacement registry={registry} id={getTransformMenu()} />}
       {transform && inSession && <TransformXRPlacement registry={registry} id={getTransformMenu()} groupRef={transformPanelRef} />}
       <StandIns />
@@ -1898,6 +1921,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       >
         {immersive && !menuOverlay && <XRPanel panel={options} onSelect={onSelect} groupRef={menuPanel} focusKey={stickFocus.menu} />}
         {inSession && view && <XRPanel panel={view} onSelect={onSelect} groupRef={viewPanel} focusKey={stickFocus.view} />}
+        {inSession && <XRPanel panel={performancePanel} onSelect={onSelect} groupRef={performanceRef} focusKey={stickFocus.performance} />}
         {inSession && <XRPanel panel={tools} onSelect={onSelect} groupRef={toolsPanel} focusKey={stickFocus.tools} />}
         {inSession && transform && <XRPanel panel={transform} onSelect={onSelect} groupRef={transformPanelRef} focusKey={stickFocus.transform} />}
       </Player>

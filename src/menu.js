@@ -4,6 +4,7 @@
 // dropdown opens a list of choices beneath it (a chevron on its right); a
 // slider sets a value along its track; the rest toggle when pressed.
 
+import { ABOUT_LINKS, LINK_PREFIX, aboutRows } from './about.js';
 import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX } from './transformMenu.js';
 import { XR_RESOLUTION } from './xrResolution.js';
 import { MATERIALS, isAllowed, materialById, materialKind } from './materials.js';
@@ -54,9 +55,9 @@ export function parseColor(id) {
 }
 
 /** The Model dropdown's built-in choices: the shapes (see shapes.js), what Add Object makes. */
-export const MODELS = Object.values(SHAPES).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` }));
+export const MODELS = Object.values(SHAPES).filter((s) => !s.imported).map((s) => ({ value: s.id, label: s.label, icon: s.id === 'cube' ? 'shape' : s.id === 'sphere' ? 'sphere' : `shape:${s.id}` }));
 /** Model's dropdowns: the curved shapes, the rest (polyhedra), and the models imported. */
-const CURVED = ['sphere', 'cylinder', 'torus', 'helix', 'hollowHemisphere'];
+const CURVED = ['sphere', 'cylinder', 'torus', 'helix', 'hollowCylinder', 'hollowHemisphere'];
 export const MODEL_LISTS = [
   { id: 'modelPolyhedral', name: 'Polyhedral', icon: 'shape' },
   { id: 'modelCurved', name: 'Curved', icon: 'sphere' },
@@ -172,7 +173,9 @@ export function viewPanel(inXR) {
  * (`remove`) to take it away), each reading "Name: Model" while the model chosen is one of its.
  * A choice's `remove`: { id, title }, a button at its right end.
  */
-const BUSY = 'Held back while the load is heavy (Performance → Load): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
+/** The non-rigid kinds (materials.js materialKind) held back while perf.js says the page is heavy. Jiggle is a rigid body that wobbles, cheap: not held back. */
+export const THROTTLED_KINDS = ['soft', 'fluid', 'cloth', 'grains', 'particle'];
+const BUSY = 'Held back while the load is heavy (see the Performance panel): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
 
 /**
  * Edit → Material's contents, for the Edit panel (`prefix` '') or the Object menu (its own ids, so its
@@ -304,7 +307,7 @@ const VIEW_LABELS = {
   phoneAR: 'XR: Phone AR',
   phoneViewer: 'XR: Phone Viewer',
 };
-const VIEW_ICONS = { normal: 'monitor', sbs: 'monitorSbs', sbsFull: 'monitorSbsFull', hmd: 'vr', phoneAR: 'phone', phoneViewer: 'phoneViewer' };
+export const VIEW_ICONS = { normal: 'monitor', sbs: 'monitorSbs', sbsFull: 'monitorSbsFull', hmd: 'vr', phoneAR: 'phone', phoneViewer: 'phoneViewer' };
 
 /**
  * The views this device can show. `env`: { phone, headset, xrSupported }.
@@ -490,13 +493,17 @@ export function focusables(panel, colsOf = () => null) {
     let pairing = false; // the first of two halves placed: the next shares its cell, at its right
     for (let k = 0; k < items.length; k++) {
       const item = items[k];
+      if (item.well) {
+        for (const href of Object.values(item.links ?? {})) out.push({ id: `${LINK_PREFIX}${href}`, parent }); // (a well's for reading: only its links are stepped to)
+        continue;
+      }
       // (in a flow list: a cell each; two halves, side by side, share one)
       const second = item.half && pairing;
       pairing = item.half && !pairing && Boolean(items[k + 1]?.half);
       // (elsewhere only halves: two side by side step left / right, and up / down keep to their side; the rest keep
       // left / right for their sliders)
       const cell = panel.flow || item.half ? { grid: `${panel.id}:list:${listId}`, row, col, ...(second && { x: true }) } : null;
-      if (!item.disabled && !item.readout) out.push({ id: item.id, parent, slider: item.slider, ...(cell && { cell }) });
+      if (!item.disabled) out.push({ id: item.id, parent, slider: item.slider, ...(cell && { cell }) });
       const open = item.dropdown?.open || item.group?.open;
       if (!pairing) next();
       if (item.dropdown?.open) {
@@ -583,7 +590,7 @@ export function pickedChoice(items, pickId) {
 }
 
 /**
- * Items: the groups File, Physics, Controls, Display and Accessibility, { id, label, icon, group: { open, items } },
+ * Items: the groups File, Physics, Controls, Display, Accessibility and About, { id, label, icon, group: { open, items } },
  * which, when open (in `state.groups`), list their settings beneath, indented like
  * a dropdown's choices. Settings: { id, label ("Name: Value", see splitLabel),
  * icon, disabled?, title?, dropdown?, slider?, half? }. `half`: drawn half as wide, two to a row with the
@@ -610,7 +617,13 @@ export function menuItems(state, env) {
     controls,
     group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
-    group('performance', 'Performance', 'load', ['load']), // (last: after the shared groups)
+    {
+      // (read-only; its text can be selected, to copy the version)
+      id: 'about',
+      label: 'About',
+      icon: 'about',
+      group: { open: state.groups.includes('about'), items: [{ id: 'about:well', well: aboutRows(MENU_TITLE), links: env.inXR ? undefined : ABOUT_LINKS, selectable: true }] },
+    },
   ];
 }
 
@@ -620,20 +633,7 @@ function settingsById(state, env) {
   const inXRView = XR_VIEWS.includes(state.view);
   const gyro = env.gyro ?? {}; // { supported (WebHID), name (the connected pad, or null), status }
   const noWebHID = "This browser can't read a gamepad's gyro (it needs WebHID: Chrome or Edge on a computer)";
-  const perf = env.perf ?? { load: 0, heavy: false, cpuMs: 0, frameMs: 0, budgetMs: 1000 / 60 };
   const items = [
-    // --- Performance: the load, a readout and a bar (perf.js): the page's work per frame against the frame's time; reddish while heavy ---
-    {
-      id: 'load',
-      label: `Load: ${percent(Math.min(perf.load, 9.99))}`,
-      icon: 'load',
-      readout: true,
-      meter: { value: Math.min(1, perf.load) }, // (a bar, full at 100%: windowed it slides there, in XR it's eased)
-      ...(perf.heavy && { warn: true }),
-      title: `Each frame's work ${perf.cpuMs.toFixed(1)} ms of its ${perf.budgetMs.toFixed(1)} ms (${Math.round(1000 / Math.max(1, perf.frameMs))} frames a second).${
-        perf.heavy ? ' Heavy: new liquids, sand, cloth, soft bodies and gases are held back until it eases' : ' Over 70% for a second, new liquids, sand, cloth, soft bodies and gases are held back'
-      }`,
-    },
     // --- Controls: what the view turns round (Gamepad.jsx's orbitMode), then a gamepad's gyro beside the right stick (gyro.js; as earth-threejs) ---
     {
       id: 'orbit',
@@ -934,7 +934,6 @@ function labelSets(env) {
     labels.add(`VSync: ${flag ? 'On' : 'Off'}`);
   }
   for (const name of Object.values(INPUT_NAMES)) labels.add(`Controls: ${name}`);
-  labels.add('Load: 999%');
   // the gyro's, whatever's connected
   labels.add('Gyro Turning: No Gyro Found');
   labels.add(`Gyro Sensitivity: ${percent(GYRO_SENSITIVITY.max)}`);

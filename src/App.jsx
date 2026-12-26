@@ -1,10 +1,13 @@
+import Well from './Well.jsx';
+import { LINK_PREFIX, openLink } from './about.js';
 import { attachingId } from './Attach.jsx';
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, addAfterEffect, addEffect } from '@react-three/fiber';
 import { XR, createXRStore, useXRSessionModeSupported } from '@react-three/xr';
 import Scene from './Scene.jsx';
 import Icon from './Icon.jsx';
+import { headerIcons, shownOrbit } from './headerLabel.js';
 import { getLastInput, subscribeLastInput, watchXRInput } from './controlsGuide.js';
 import { phoneARSessionInit } from './PhoneStereo.jsx';
 import { XR_RESOLUTION, setXRViewportScale } from './xrResolution.js';
@@ -14,12 +17,12 @@ import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory,
 import { openScene, saveScene } from './sceneFile.js';
 import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
 import { gyroName, gyroSupported, requestGyro, restoreGyro, subscribeGyro } from './gyro.js';
-import { gyroUse, orbitMode } from './Gamepad.jsx';
+import { focusMenu, gyroUse, orbitMode } from './Gamepad.jsx';
 import { axisSpace, modeLabel } from './Gizmo.jsx';
 import { getMenuFocus, subscribeMenuFocus } from './menuFocus.js';
 import { ColorPicker, cancelPicker, openPicker } from './ColorPicker.jsx';
 import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX, TRANSFORM_PREFIX, closeTransformMenu, getTransformMenu, subscribeTransformMenu, transformActions } from './transformMenu.js';
-import { THROTTLED_KINDS, getPerf, setPerfVSync, setPerfWatched, startPerf, subscribePerf } from './perf.js';
+import { PERFORMANCE_TOGGLE, getPerf, perfFrameEnd, perfFrameStart, performancePanel, setPerf, subscribePerf, watchPerf } from './perf.js';
 import { Stopped, rememberError, takeLastError } from './Recovery.jsx';
 import { setVibration } from './grip.js';
 import { isAllowed, materialById, materialKind } from './materials.js';
@@ -47,6 +50,7 @@ import {
   MATERIAL_LISTS,
   MATERIAL_RANDOM,
   UNIMPORT_PREFIX,
+  THROTTLED_KINDS,
   TOOLS_TOGGLE,
   VIEW_TOGGLE,
   TEXT_SIZE,
@@ -79,6 +83,7 @@ import {
   PHYSICS_RATE,
   toolsPanel,
   viewPanel,
+  VIEW_ICONS,
 } from './menu.js';
 
 // How the display settings work:
@@ -201,6 +206,7 @@ const ACCESSIBILITY_KEY = 'physics-sandbox.accessibility';
 const XR_RESOLUTION_KEY = 'physics-sandbox.xrResolution';
 const VSYNC_KEY = 'physics-sandbox.vsync';
 const ALLOW_KEY = 'physics-sandbox.allow';
+const PERFORMANCE_KEY = 'physics-sandbox.performance'; // the Performance panel left open
 const NONE = Object.freeze([]); // (no kinds held back)
 const CONTROLS_KEY = 'physics-sandbox.controls'; // Controls → Orbit, Gyro Turning, Gyro Sensitivity
 
@@ -228,6 +234,13 @@ function loadAllowed() {
 /** `bodies` without those of a kind switched off. */
 const allowedBodies = (bodies, allowed) => bodies.filter((b) => isAllowed(materialById(b.material), allowed));
 
+function loadPerformanceOpen() {
+  try {
+    return JSON.parse(localStorage.getItem(PERFORMANCE_KEY)) === true;
+  } catch {
+    return false;
+  }
+}
 function loadVSync() {
   try {
     return JSON.parse(localStorage.getItem(VSYNC_KEY)) !== false;
@@ -397,6 +410,14 @@ function useViewerState() {
       // (not remembered)
     }
   }, [accessibility]);
+  const [performanceOpen, setPerformanceOpen] = useState(loadPerformanceOpen); // the Performance panel (perf.js)
+  useEffect(() => {
+    try {
+      localStorage.setItem(PERFORMANCE_KEY, JSON.stringify(performanceOpen));
+    } catch {
+      // (not remembered)
+    }
+  }, [performanceOpen]);
   const [vsync, setVSync] = useState(loadVSync); // Options → Display → VSync (see FramePacing)
   useEffect(() => {
     try {
@@ -537,6 +558,7 @@ function useViewerState() {
       toggleGyroTurning: () => setControls((c) => ({ ...c, gyroTurning: !c.gyroTurning })),
       setGyroSensitivity: (v) => setControls((c) => ({ ...c, gyroSensitivity: snapToSlider(GYRO_SENSITIVITY, v) })),
       setXRResolution: (v) => setXRResolution(snapToSlider(XR_RESOLUTION, v)),
+      togglePerformance: () => setPerformanceOpen((v) => !v), // (the other panels, and what they have open, left as they are)
       toggleVSync: () => setVSync((v) => !v),
       setStereoDepth: (v) => setStereo((s) => ({ ...s, stereoDepth: snapToSlider(STEREO_DEPTH, v) })),
       setStereoConvergence: (v) => setStereo((s) => ({ ...s, stereoConvergence: snapToSlider(STEREO_CONVERGENCE, v) })),
@@ -571,6 +593,7 @@ function useViewerState() {
     paused,
     simPaused, // (what the physics does: paused, or a menu focused)
     menuOpen,
+    performanceOpen,
     groups,
     dropdowns,
     ...accessibility,
@@ -585,17 +608,25 @@ function useViewerState() {
   return [state, actions];
 }
 
-function useKeyboard(actions) {
+function useKeyboard(actions, menuOpen) {
+  const isOpen = useRef(menuOpen);
+  isOpen.current = menuOpen;
   useEffect(() => {
+    // Options opened with the focus, its button lit and the simulation paused, as a click or the gamepad's Start does
+    // (windowed; closed, Gamepad.jsx's frame takes the focus away)
+    const toggleOptions = () => {
+      if (!isOpen.current && !getSessionActive()) focusMenu('options', MENU_TOGGLE);
+      actions.toggleMenu();
+    };
     const keymap = {
       // 1 to 5: the tools in order
       'Shift+KeyG': actions.toggleGravity, // (G alone: the selected object's Grab handles, Gizmo.jsx)
       'Shift+KeyA': () => actions.toggleEffect('globalAxes'), // Transform Axes: Local / Global
       KeyP: actions.togglePause,
       KeyM: actions.toggleMute,
-      Enter: actions.toggleMenu,
-      NumpadEnter: actions.toggleMenu,
-      Escape: actions.toggleMenu,
+      Enter: toggleOptions,
+      NumpadEnter: toggleOptions,
+      Escape: toggleOptions,
     };
     const onKey = (e) => {
       if (e.target.closest?.('input, select, textarea')) return;
@@ -758,19 +789,7 @@ function MenuList({ items, onSelect }) {
 /** One button (and, open, its group's settings or its dropdown's choices). */
 function menuEntry(item, onSelect) {
   const open = (item.group ?? item.dropdown)?.open;
-  if (item.readout)
-    // a value to read, not to press (Performance → Load), with a bar if it's a share (a slider's track, its width CSS-eased between updates)
-    return (
-      <div key={item.id} className={`menu-btn menu-readout${item.meter ? ' menu-slider' : ''}${item.warn ? ' warn' : ''}`} title={item.title} data-menu-id={item.id}>
-        <Icon name={item.icon} />
-        <Label text={item.label} />
-        {item.meter && (
-          <span className="menu-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.meter.value * 100)}>
-            <span style={{ width: `${(item.meter.value * 100).toFixed(1)}%` }} />
-          </span>
-        )}
-      </div>
-    );
+  if (item.well) return <Well key={item.id} rows={item.well} links={item.links} />;
   if (item.color) {
     // a colour (as archery-threejs's): its value, and a swatch; pressed, it opens the colour picker (ColorPicker.jsx)
     return (
@@ -988,9 +1007,10 @@ function Hud({ panels, right, onSelect, error, sbs, resizable }) {
   const panel = useRef(null);
   const [size, setSize] = usePanelSize('options');
   const [rightSize, setRightSize] = usePanelSize('tools');
+  const [perfSize, setPerfSize] = usePanelSize('performance');
   useClickOutside(panel, panels[0].open, () => onSelect(MENU_TOGGLE));
   useMirroredScroll(panel, sbs);
-  const panelProps = { panels, onSelect, error, size: resizable ? size : null, onResize: resizable ? setSize : null };
+  const panelProps = { panels, onSelect, error, size: resizable ? size : null, onResize: resizable ? setSize : null, others: resizable ? { performance: { size: perfSize, onResize: setPerfSize } } : {} };
   // `right`: the Edit panel, in the top-right corner (resized by its bottom-left corner)
   const rightProps = right && { panels: right, onSelect, right: true, size: resizable ? rightSize : null, onResize: resizable ? setRightSize : null };
   if (!sbs)
@@ -1047,8 +1067,8 @@ function ResizeHandle({ stretch = 1, onResize, left = false }) {
   return <div className={`hud-resize${left ? ' left' : ''}`} onPointerDown={onPointerDown} onDoubleClick={() => onResize(null)} title="Resize (double-click to fit)" />;
 }
 
-/** The panels, top to bottom; `panelRef` on them together. Options (the first) is the resizable one and shows `error`. */
-function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, right }) {
+/** The panels, top to bottom; `panelRef` on them together. The first (Options) takes `size`, `onResize` and shows `error`; `others`: { panel id: { size, onResize } }. */
+function HudPanel({ others = {}, panelRef, panels, onSelect, error, size, onResize, stretch, right }) {
   return (
     <div className={`hud-stack${right ? ' hud-stack-right' : ''}`} ref={panelRef}>
       {panels.map((panel, i) => (
@@ -1057,8 +1077,8 @@ function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, 
           panel={panel}
           onSelect={onSelect}
           error={i === 0 ? error : null}
-          size={i === 0 ? size : null}
-          onResize={i === 0 ? onResize : null}
+          size={i === 0 ? size : others[panel.id]?.size}
+          onResize={i === 0 ? onResize : others[panel.id]?.onResize}
           stretch={stretch}
           right={right}
         />
@@ -1068,23 +1088,36 @@ function HudPanel({ panelRef, panels, onSelect, error, size, onResize, stretch, 
 }
 
 /**
- * What's in hand, at the top in the middle (as archery-threejs shows its course): the selected object's
- * transform mode (Grab, Scale, Rotate: Gizmo.jsx's, read each frame, as it isn't React state), else the tool.
+ * The Header Label (headerLabel.js), at the top in the middle: the mode icons (the View Mode, Orbit: User / Object,
+ * Gyro Turning while it's on), then what's in hand: the selected object's transform mode (Grab, Scale, Rotate:
+ * Gizmo.jsx's, read each frame, as it isn't React state), else the tool. Orbit's icon flips while Shift's held with
+ * the mouse and keyboard (Shift + right-drag: the other orbit mode).
  */
-function ActiveLabel({ tool, sbs }) {
+function HeaderLabel({ tool, view, sbs }) {
   const [mode, setMode] = useState(null);
   const [orbit, setOrbit] = useState(false);
+  const [gyro, setGyro] = useState(false);
   useEffect(() => {
     let frame;
     const tick = () => {
       setMode(attachingId() != null ? 'Attach' : modeLabel()); // (attach mode: Attach.jsx)
-      setOrbit(orbitMode.on); // (the gamepad's orbit mode: Gamepad.jsx)
+      setOrbit(shownOrbit(orbitMode.on)); // (Controls → Orbit: Gamepad.jsx's orbitMode)
+      setGyro(gyroUse.on);
       frame = requestAnimationFrame(tick);
     };
     tick();
     return () => cancelAnimationFrame(frame);
   }, []);
-  const label = <div className="active-label">{mode ?? tool}{orbit && ' · Orbit'}</div>;
+  const label = (
+    <div className="header-label">
+      <span className="header-icons">
+        {headerIcons({ view: VIEW_ICONS[view], orbit, gyro }).map((name) => (
+          <Icon key={name} name={name} />
+        ))}
+      </span>
+      <span className="header-text">{mode ?? tool}</span>
+    </div>
+  );
   if (!sbs) return label;
   // 3D: SBS: one in each eye, at the top of its half
   return (
@@ -1106,7 +1139,7 @@ function TransformMenu({ panel, onSelect, sbs }) {
   const [size, setSize] = usePanelSize('transform'); // (its bottom-right corner resizes it, remembered)
   useEffect(() => {
     const onDown = (e) => {
-      if (!(e.target instanceof Element) || !e.target.closest('.hud-context')) closeTransformMenu();
+      if (!(e.target instanceof Element) || !e.target.closest('.hud-context, [data-panel="performance"]')) closeTransformMenu();
     };
     const onKey = (e) => {
       if (e.key !== 'Escape') return;
@@ -1159,13 +1192,13 @@ function Panel({ panel, onSelect, error, size, onResize, stretch, right }) {
   // collapsed, the panel keeps only its button, which stays where it was
   if (!open) {
     return (
-      <aside className="hud collapsed">
+      <aside className="hud collapsed" data-panel={panel.id}>
         <header>{button}</header>
       </aside>
     );
   }
   return (
-    <aside className="hud" style={size ? { '--hud-width': `${size.width}px`, '--hud-height': `${size.height}px` } : undefined}>
+    <aside className="hud" data-panel={panel.id} style={size ? { '--hud-width': `${size.width}px`, '--hud-height': `${size.height}px` } : undefined}>
       <header>
         {button}
         <h1>{panel.title}</h1>
@@ -1192,7 +1225,7 @@ function Panel({ panel, onSelect, error, size, onResize, stretch, right }) {
 
 export default function App() {
   const [viewerState, actions] = useViewerState();
-  useKeyboard(actions);
+  useKeyboard(actions, viewerState.menuOpen);
   useEffect(initSound, []);
   // the objects' Rapier bodies, by id (see Physics.jsx): where they are now, for saving
   const registry = useMemo(() => new Map(), []);
@@ -1231,12 +1264,15 @@ export default function App() {
   const views = useMemo(() => availableViews({ phone, headset, xrSupported }), [phone, headset, xrSupported]);
   // derived from the session, so the panel can never disagree with what is showing
   const view = inXR ? (phone ? (viewerState.stereo ? 'phoneViewer' : 'phoneAR') : 'hmd') : viewerState.screenView;
-  // the load (perf.js): Performance → Load shows it; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
-  useEffect(startPerf, []);
-  setPerfVSync(viewerState.vsync);
-  setPerfWatched(viewerState.groups.includes('performance'));
+  // the frames measured (perf.js) for the Performance panel; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
+  useEffect(() => {
+    const undo = [addEffect(perfFrameStart), addAfterEffect(perfFrameEnd)];
+    return () => undo.forEach((f) => f());
+  }, []);
+  useEffect(() => setPerf({ vsync: viewerState.vsync }), [viewerState.vsync]);
+  useEffect(() => watchPerf(viewerState.performanceOpen), [viewerState.performanceOpen]);
   const perf = useSyncExternalStore(subscribePerf, getPerf);
-  const state = { ...viewerState, view, ...history, load: perf.load, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
+  const state = { ...viewerState, view, ...history, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
   const passthroughAvailable = Boolean(support.ar) || phone;
   // Phone AR's single view shows the windowed panel over the scene rather than
   // a panel in it: the motion-sensor view is the page itself, an AR session
@@ -1359,7 +1395,7 @@ export default function App() {
         ? `XR: phone AR, tracked, ${state.stereo ? 'stereo' : 'mono'}`
         : `XR: headset ${sessionMode === 'immersive-ar' ? 'AR' : 'VR'}`;
 
-  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { passthroughAvailable, views, phone, input, perf, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus } });
+  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { inXR, passthroughAvailable, views, phone, input, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus } });
   gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
   orbitMode.on = state.orbit === 'object'; // Controls → Orbit (the gamepad and the mouse read it: Gamepad.jsx, Scene.jsx)
   orbitMode.toggle = () => {
@@ -1409,6 +1445,7 @@ export default function App() {
       choose(choice.id, choice.value);
     } else if (id === MENU_TOGGLE) actions.toggleMenu();
     else if (id === TOOLS_TOGGLE) actions.toggleTools();
+    else if (id === PERFORMANCE_TOGGLE) actions.togglePerformance();
     else if (id === VIEW_TOGGLE) {
       if (inXR) exitXR();
       else selectView('hmd');
@@ -1422,6 +1459,7 @@ export default function App() {
     else if (id === IMPORT_MODEL) importFile();
     else if (id === MATERIAL_RANDOM) actions.setMaterial('random');
     else if (settingItems([...items, ...tools.items]).find((item) => item.id === id)?.dropdown) actions.toggleDropdown(id, [...items, ...tools.items]);
+    else if (id.startsWith(LINK_PREFIX)) openLink(id);
     else if (id === 'gravity') actions.toggleGravity();
     else if (ALLOW.some((a) => a.id === id)) actions.toggleAllowed(ALLOW.find((a) => a.id === id).kind);
     else if (id === 'simulation') actions.togglePause();
@@ -1536,8 +1574,8 @@ export default function App() {
   // (attached to another object still there: Detach enabled)
   const attached = Boolean(transformOf?.attach?.some((h) => state.bodies.some((b) => b.id !== transformOf.id && b.attach?.some((x) => x.key === h.key))));
   const transform = transformOf ? transformPanel({ ...state, inXR, attached }, transformOf) : null;
-  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform };
-  const leftPanels = [panels.options, ...(panels.view ? [panels.view] : [])];
+  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform, performance: performancePanel({ open: state.performanceOpen, perf }) };
+  const leftPanels = [panels.options, ...(panels.view ? [panels.view] : []), panels.performance];
 
   return (
     <>
@@ -1550,13 +1588,14 @@ export default function App() {
         shadows
         dpr={[1, 2]}
         camera={{ position: [0, 1.1, 1.9], fov: 60, near: 0.02, far: 1000 }}
-        onCreated={({ gl }) =>
+        onCreated={({ gl }) => {
+          setPerf({ renderer: gl });
           gl.domElement.addEventListener('webglcontextlost', () => {
             console.error('[physics-sandbox] WebGL context lost');
             rememberError('the graphics context was lost');
             setContextLost(true);
-          })
-        }
+          });
+        }}
       >
         <XR store={store}>
           <Suspense fallback={null}>
@@ -1583,12 +1622,12 @@ export default function App() {
       {state.handheld ? (
         <>
           <CardboardOverlay split={state.stereo} onExit={exitXR} />
-          {menuOverlay && <Hud panels={[panels.options]} onSelect={onSelect} error={error} />}
+          {menuOverlay && <Hud panels={[panels.options, panels.performance]} onSelect={onSelect} error={error} />}
         </>
       ) : sessionActive ? (
         menuOverlay && (
           <XROverlay>
-            <Hud panels={[panels.options]} right={[tools]} onSelect={onSelect} error={error} />
+            <Hud panels={[panels.options, panels.performance]} right={[tools]} onSelect={onSelect} error={error} />
           </XROverlay>
         )
       ) : (
@@ -1596,7 +1635,7 @@ export default function App() {
       )}
       <ColorPicker onPick={(hex) => (pickerFor.current != null ? transformActions.run?.(`${TRANSFORM.color}=${hex}`, pickerFor.current) : onSelect(colorId('paintColor', hex)))} />
       {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
-      {!sessionActive && !state.handheld && <ActiveLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
+      {!sessionActive && !state.handheld && <HeaderLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={state.view} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
     </>
   );
 }

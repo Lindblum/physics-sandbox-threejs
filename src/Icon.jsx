@@ -171,6 +171,13 @@ const accessibility = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" f
 <path d="M6.25 9.6h11.5M12 9.6v4.3M9.1 18.7l2.9-4.8 2.9 4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+// About: an i in a circle (the circle as Accessibility's; the same in every project)
+const about = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<circle cx="12" cy="12" r="9.6" stroke="currentColor" stroke-width="1.5"/>
+<circle cx="12" cy="7.5" r="1" fill="currentColor"/>
+<path d="M12 11.1v5.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`;
+
 // Text Size: a big A beside a small one (the same in every project)
 const textSize = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
 <path d="M2.75 19.25 8 4.75l5.25 14.5M4.6 14.25h6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -370,6 +377,7 @@ const ICONS = {
   dropdownOpen: recolour(chevronUp),
   check: recolour(check),
   accessibility,
+  about,
   controls,
   textSize,
   xrResolution,
@@ -378,7 +386,7 @@ const ICONS = {
   controllerGuideOn,
   controllerGuideOff,
   gyroOn: gyro,
-  load: recolour(gauge), // Performance → Load (LI gauge-1)
+  load: recolour(gauge), // the Performance panel (LI gauge-1)
   grab: recolour(arrowsAll), // Transform → Grab (LI arrow-all-direction)
   scale: recolour(expandSquare), // Transform → Scale (LI expand-square-4)
   // Transform Axes: Local, a turned frame (its axes tilted with a tilted square); Global, a globe

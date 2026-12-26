@@ -1,3 +1,4 @@
+import { PAD as WELL_PAD, drawWell, drawWellFrame, layoutWell } from './wellCanvas.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -95,7 +96,7 @@ function labelWidth(label) {
 const TRACK = 280;
 const KNOB = 17; // the knob's radius
 const SLIDER_BLUE = '#5aa0ff';
-const METER_EASE = 6; // per second: how quickly a readout's bar closes on its value (most of the way between two of perf.js's updates)
+const METER_EASE = 6; // per second: how quickly a well's bar closes on its value (most of the way between two of perf.js's updates)
 const sliderTrack = (r) => ({ x0: r.x + r.w - INSET - KNOB - TRACK, x1: r.x + r.w - INSET - KNOB });
 /** Slider `item`'s value at canvas x `px` on button rect `r`, snapped to its steps. */
 function sliderValueAt(item, r, px) {
@@ -203,6 +204,13 @@ function layout(toggleId, open, items, lines, panelW, lists = true, flow = null,
     const halfW = (w - GAP) / 2;
     let halfRow = null; // a row with one half-width setting in it so far: its y
     for (const item of list) {
+      if (item.well) {
+        // About: a box to read (nothing to press)
+        const well = layoutWell(item.well, w);
+        rects.push({ id: item.id, well, x, y, w, h: well.h });
+        y += well.h + GAP;
+        continue;
+      }
       if (item.half) {
         // half-width settings (Scene's Allow toggles): two to a row
         if (halfRow !== null) {
@@ -224,7 +232,7 @@ function layout(toggleId, open, items, lines, panelW, lists = true, flow = null,
         // Options → Controls' drawing, the group's width, as tall as it scales to (nothing to press)
         const gx = x + OPTION_INDENT;
         const gw = panelW - PAD - gx;
-        const gh = Math.round((gw * item.group.guide.height) / item.group.guide.width);
+        const gh = Math.round(((gw - 2 * WELL_PAD) * item.group.guide.height) / item.group.guide.width) + 2 * WELL_PAD; // (in a well, padded)
         rects.push({ id: `guide:${item.id}`, guide: item.group.guide, x: gx, y, w: gw, h: gh });
         y += gh + GAP;
       }
@@ -257,10 +265,10 @@ function centredText(ctx, text, x, cy) {
   ctx.fillText(text, x, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
 }
 
-/** `warn`: held back while the load is heavy, or Performance → Load then (reddish); `readout`: a value to read, in a well. */
-function drawButtonFrame(ctx, r, { hot, disabled, warn = false, readout = false }) {
+/** `warn`: held back while the load is heavy (reddish). */
+function drawButtonFrame(ctx, r, { hot, disabled, warn = false }) {
   roundRect(ctx, r.x, r.y, r.w, r.h, 18);
-  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : readout ? 'rgba(0, 0, 0, 0.22)' : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(90, 160, 255, 0.42)' : 'rgba(255, 255, 255, 0.10)'; // (lit: the focus blue)
+  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : disabled ? 'rgba(255, 255, 255, 0.04)' : hot ? 'rgba(90, 160, 255, 0.42)' : 'rgba(255, 255, 255, 0.10)'; // (lit: the focus blue)
   ctx.fill();
   ctx.strokeStyle = hot ? '#5aa0ff' : warn ? 'rgba(255, 64, 64, 0.55)' : 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = hot ? 4 : 2;
@@ -325,17 +333,20 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
   const [pointerKey, setPointerKey] = useState(null);
   const [gazeKey, setGazeKey] = useState(null);
   const [iconsLoaded, setIconsLoaded] = useState(0);
-  // readouts' bars (Performance → Load), as drawn: eased toward their values each frame, redrawn while they move
-  const meters = useRef(new Map()); // item id -> the value drawn
+  // the wells' bars (the Performance panel's), as drawn: eased toward their values each frame, redrawn while they move
+  const meters = useRef(new Map()); // "item id:row's name" -> the value drawn
   const [meterTick, setMeterTick] = useState(0);
   useFrame((_, dt) => {
     let moved = false;
-    for (const item of settingItems(items)) {
-      if (!item.meter) continue;
-      const shown = meters.current.get(item.id) ?? item.meter.value;
-      const next = Math.abs(item.meter.value - shown) < 0.002 ? item.meter.value : shown + (item.meter.value - shown) * (1 - Math.exp(-dt * METER_EASE));
-      if (next !== shown) moved = true;
-      meters.current.set(item.id, next);
+    for (const item of open ? settingItems(items) : []) {
+      for (const [name, , { meter } = {}] of item.well ?? []) {
+        if (meter == null) continue;
+        const key = `${item.id}:${name}`;
+        const shown = meters.current.get(key) ?? meter;
+        const next = Math.abs(meter - shown) < 0.002 ? meter : shown + (meter - shown) * (1 - Math.exp(-dt * METER_EASE));
+        if (next !== shown) moved = true;
+        meters.current.set(key, next);
+      }
     }
     if (moved) setMeterTick((n) => n + 1);
   });
@@ -344,8 +355,9 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
     const settings = settingItems(items);
     const choices = settings.flatMap((item) => item.dropdown?.options ?? []).filter((o) => !o.remove); // (an imported model's name is cut short, not widening it)
     const all = labels ?? settings.map((i) => i.label);
+    const bars = items.some((i) => i.well) ? (panel.sliderNames ?? []) : []; // (a well's rows with bars: named by the panel, being no settings)
     const like = (test) => all.filter((l) => settings.some((i) => test(i) && splitLabel(i.label).name === splitLabel(l).name));
-    return panelWidth(title, all, choices, like((i) => i.slider), like((i) => i.half), corner);
+    return panelWidth(title, all, choices, [...like((i) => i.slider), ...all.filter((l) => bars.includes(splitLabel(l).name))], like((i) => i.half), corner);
   }, [title, labels, items, corner?.widest]); // eslint-disable-line react-hooks/exhaustive-deps
   // a flow panel (the Edit panel, the Object menu): its columns at least its natural width, its choices' the widest's
   const flow = useMemo(
@@ -462,9 +474,16 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
     ctx.translate(0, -scrollTop);
     for (const r of rects.slice(1)) {
       if (r.y + r.h < viewTop + scrollTop || r.y > viewBottom + scrollTop) continue;
+      if (r.well) {
+        drawWell(ctx, r, r.well, (name) => meters.current.get(`${r.id}:${name}`));
+        continue;
+      }
       if (r.guide) {
-        const img = guideImage(r.guide, r.w, redraw);
-        if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x, r.y, r.w, r.h);
+        // (in a well, padded)
+        drawWellFrame(ctx, r);
+        const w = r.w - 2 * WELL_PAD;
+        const img = guideImage(r.guide, w, redraw);
+        if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x + WELL_PAD, r.y + WELL_PAD, w, r.h - 2 * WELL_PAD);
         continue;
       }
       if (r.remove) continue; // (drawn with its choice)
@@ -511,8 +530,8 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         continue;
       }
       const { item } = r;
-      const hot = (item.id === hovered || parseSlide(hovered)?.id === item.id) && !item.disabled && !item.readout;
-      drawButtonFrame(ctx, r, { hot, disabled: item.disabled, warn: item.warn, readout: item.readout });
+      const hot = (item.id === hovered || parseSlide(hovered)?.id === item.id) && !item.disabled;
+      drawButtonFrame(ctx, r, { hot, disabled: item.disabled, warn: item.warn });
       ctx.globalAlpha = item.disabled ? (item.warn ? 0.7 : 0.4) : 1;
       const img = iconImage(item.icon, redraw);
       if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x + INSET, r.y + (r.h - ICON) / 2, ICON, ICON);
@@ -551,27 +570,6 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         ctx.arc(kx, ty, KNOB, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff'; // (back to the label's white after the knob's blue)
-        right = x0 - 24;
-      } else if (item.meter) {
-        // a readout's bar: a slider's track, filled to the value as eased (no knob)
-        const { x0, x1 } = sliderTrack(r);
-        const value = clamp(meters.current.get(item.id) ?? item.meter.value, 0, 1);
-        const ty = r.y + r.h / 2;
-        ctx.lineCap = 'round';
-        ctx.lineWidth = 10;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-        ctx.beginPath();
-        ctx.moveTo(x0, ty);
-        ctx.lineTo(x1, ty);
-        ctx.stroke();
-        if (value > 0.005) {
-          ctx.strokeStyle = item.warn ? '#ff5a5a' : SLIDER_BLUE;
-          ctx.beginPath();
-          ctx.moveTo(x0, ty);
-          ctx.lineTo(x0 + value * (x1 - x0), ty);
-          ctx.stroke();
-        }
-        ctx.fillStyle = '#ffffff';
         right = x0 - 24;
       }
       const list = item.group ?? item.dropdown;
@@ -642,7 +640,7 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
     if (bar) for (const q of [bar.up, bar.down, bar.track]) if (inside(q)) return q.id;
     if (py < viewTop || py > viewBottom) return null;
     const r = rects.slice(1).find((q) => inside(q, q.y - scrollTop));
-    if (!r || r.guide || r.item?.disabled || r.item?.readout || r.option?.disabled) return null;
+    if (!r || r.guide || r.well || r.item?.disabled || r.option?.disabled) return null;
     // a slider's track (or a little left of it): the value there
     if (r.item?.slider && px >= sliderTrack(r).x0 - 2 * KNOB) return slideId(r.id, sliderValueAt(r.item, r, px));
     return r.id;

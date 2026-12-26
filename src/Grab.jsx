@@ -90,9 +90,9 @@ const BUZZ_EVERY = 0.05; // seconds between pulses, so they overlap into a stead
 const PULSE = { grab: [0.6, 50], detach: [0.4, 30], dock: [0.9, 80], zone: [0.25, 20], touch: [0.2, 20] }; // [strength, ms]
 
 /** Docked on one controller, the panels stand stacked upward in this order (the first nearest it). */
-const DOCK_STACK = ['view', 'tools', 'menu'];
+const DOCK_STACK = ['view', 'performance', 'tools', 'menu'];
 /** Where each panel docks at first. */
-const FIRST_DOCK = { menu: 'left', view: 'left', tools: 'right' };
+const FIRST_DOCK = { menu: 'left', view: 'left', performance: 'left', tools: 'right' };
 // in the controller's pointing frame (-Z forward, +Y up): the stack stands on
 // its hand's anchor, the first panel's button over the controller, its faces
 // tipped up toward the eyes. On the left hand: 1 cm left, 6 cm up, 2 cm back,

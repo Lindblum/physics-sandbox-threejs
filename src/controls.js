@@ -27,7 +27,7 @@ export const CONTROLS = {
       left: 'Click: use the tool\nSelect: drag an object, let go moving to throw it\nDrag off objects: orbit the one selected',
       middle: 'Drag: pan',
       wheel: 'Zoom\nHolding: nearer / further',
-      right: 'Drag: look around (Orbit: Object: orbit the selected, or the middle)\nShift+drag: the other\nSelect: drag an object to turn it\nClick an object: its Edit menu',
+      right: 'Drag: look around (Orbit: Object: orbit the selected, or the middle)\nShift+drag: the other\nSelect: drag an object to turn it\nClick: Edit menu (an object: its own)',
     },
     keys: [
       { keys: ['Shift', 'G'], action: 'Gravity on / off' },
@@ -42,6 +42,7 @@ export const CONTROLS = {
       { keys: ['Tab'], action: 'Selected: one axis (all, X, Y, Z)' },
       { keys: ['X', '/', 'Y', '/', 'Z'], action: 'Selected: that axis alone' },
       { keys: ['S', '/', 'R', '/', 'G'], action: 'Selected: scale / rotate / grab handles (again: hide)' },
+      { keys: ['E'], action: 'Edit menu (selected: its own)' },
       { keys: ['Enter', '/', 'Esc'], action: 'Options' },
     ],
   },
