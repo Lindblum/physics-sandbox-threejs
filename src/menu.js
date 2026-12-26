@@ -18,7 +18,7 @@ export const MENU_TITLE = 'Physics Sandbox';
 export const MENU_TOGGLE = 'menu:toggle';
 export const VIEW_TOGGLE = 'view:toggle';
 export const TOOLS_TOGGLE = 'tools:toggle';
-/** Options' corner, the scene scale: pressed, back to real size. */
+/** The Header Label's scene scale: pressed, back to real size. */
 export const SCALE_RESET = 'scale:reset';
 
 /**
@@ -135,20 +135,14 @@ const ALLOW_TITLES = {
  * toggle button, top left; open, the title beside it, `corner` ({ id,
  * label, title, widest }: a small button) in the top-right corner, and its items beneath.
  *
- * Options: the gear, the title, the scene scale, the XR status line, the
- * menu. `menu`: { open, status, items, labels, scale }.
+ * Options: the gear, the title, the XR status line, the
+ * menu. `menu`: { open, status, items, labels }.
  */
-export function optionsPanel({ scale, ...menu }) {
+export function optionsPanel(menu) {
   return {
     id: 'options',
     toggle: { id: MENU_TOGGLE, icon: 'gear', label: menu.open ? 'Hide options' : 'Show options' },
     title: MENU_TITLE,
-    corner: {
-      id: SCALE_RESET,
-      label: scaleLabel(scale),
-      title: scale === 1 ? 'Scene scale: real size. In XR, hold both grips in mid-air and move your hands apart or together to scale it' : 'Scene scale. Press for real size',
-      widest: '1:9.9',
-    },
     ...menu,
   };
 }
@@ -529,11 +523,16 @@ export const FLOW_ROOT = 'root';
  * A step through a dropdown's choices as the grid they're drawn in (`focusables`' `cell`s): left / right along the
  * row (stopping at its ends), up / down to the nearest choice in the row above or below, out of the grid past its
  * first or last row (on to what's before or after it, round the list's ends). Returns the new index in `list`, or
- * null when `list[i]` isn't a choice (step on through the list instead).
+ * null when `list[i]` isn't a choice (step on through the list instead); up into a grid from beneath it, the first of its last row.
  */
 export function gridStep(list, i, dx, dy) {
   const c = list[i]?.cell;
-  if (!c) return null;
+  // (landing on `j` from outside its grid: the first in its row, not the row's end)
+  const into = (j) => {
+    const to = list[j].cell;
+    return to && dy < 0 ? list.findIndex((f) => f.cell?.grid === to.grid && f.cell.row === to.row) : j;
+  };
+  if (!c) return dy && list.length ? into((i + dy + list.length) % list.length) : null;
   const grid = list.map((f, j) => j).filter((j) => list[j].cell?.grid === c.grid);
   const row = grid.filter((j) => list[j].cell.row === c.row);
   if (dx) {
@@ -543,9 +542,9 @@ export function gridStep(list, i, dx, dy) {
   if (!dy) return i;
   // (what's open beneath this row, a group's settings or a dropdown's choices, comes first; and above it, last)
   const beside = dy > 0 ? row[row.length - 1] + 1 : row[0] - 1;
-  if (beside > grid[0] && beside < grid[grid.length - 1] && !grid.includes(beside)) return beside;
+  if (beside > grid[0] && beside < grid[grid.length - 1] && !grid.includes(beside)) return into(beside);
   const ahead = [...new Set(grid.map((j) => list[j].cell.row))].filter((r) => (dy > 0 ? r > c.row : r < c.row)).sort((a, b) => dy * (a - b));
-  if (!ahead.length) return ((dy > 0 ? grid[grid.length - 1] + 1 : grid[0] - 1) + list.length) % list.length;
+  if (!ahead.length) return into(((dy > 0 ? grid[grid.length - 1] + 1 : grid[0] - 1) + list.length) % list.length);
   const score = (j) => Math.abs(list[j].cell.col - c.col) * 2 + (!!list[j].cell.x !== !!c.x ? 1 : 0);
   return grid.filter((j) => list[j].cell.row === ahead[0]).reduce((a, b) => (score(b) < score(a) ? b : a));
 }

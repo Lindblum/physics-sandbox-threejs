@@ -12,7 +12,7 @@ import { GazeReticle } from './Gaze.jsx';
 import { ControllerGuide } from './ControllerGuide.jsx';
 import { XRPanel } from './XRMenuPanel.jsx';
 import { Probes, useControllerGrips } from './Grab.jsx';
-import { PICK_PREFIX, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS, TOOLS_TOGGLE, TOOL_PREFIX, VIEW_ICONS } from './menu.js';
+import { PICK_PREFIX, SCALE_RESET, SCREEN_STEREO_VIEWS, SOLID_BACKGROUND, TOOLS, TOOLS_TOGGLE, TOOL_PREFIX, VIEW_ICONS, scaleLabel } from './menu.js';
 import { FramePacing } from './FramePacing.jsx';
 import { Physics, useRapier } from '@react-three/rapier';
 import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, flashLocked, isFlashing, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
@@ -552,28 +552,36 @@ const _ctxTip = new THREE.Vector3();
 const LABEL_AHEAD = 0.3; // the Header Label in XR, by the chest: m before the head...
 const LABEL_DOWN = 0.5; // ...m below the eyes...
 const LABEL_FOLLOW = 4; // ...swinging round after the way the head faces, this much per second (archery-threejs's plaque)
-const LABEL_SIZE = [0.2, 0.075]; // m
+const LABEL_SIZE = [0.3, 0.075]; // m, at most: the panel's as wide as its one line needs
+const LABEL_PX = 2560; // canvas px a metre
 const _lblHead = new THREE.Vector3();
 const _lblDir = new THREE.Vector3();
 const _lblScale = new THREE.Vector3();
 
 /**
  * The Header Label in XR (headerLabel.js): the View Mode's icon (`view`), then what's in hand (the selected
- * object's transform mode, else tool `tool`), on a small plaque low in front of the chest, turned to the eyes,
+ * object's transform mode, else tool `tool`), then the scene `scale` (a trigger on it: back to real size), on a small plaque low in front of the chest, turned to the eyes,
  * as archery-threejs's. Life size for the player (`origin`'s scale).
  */
-function XRHeaderLabel({ origin, tool, view }) {
+function XRHeaderLabel({ origin, tool, view, scale, onSelect }) {
   const gl = useThree((s) => s.gl);
   const plaque = useMemo(() => {
     const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = Math.round((512 * LABEL_SIZE[1]) / LABEL_SIZE[0]);
+    canvas.width = Math.round(LABEL_PX * LABEL_SIZE[0]);
+    canvas.height = Math.round(LABEL_PX * LABEL_SIZE[1]);
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(...LABEL_SIZE), new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false }));
     mesh.renderOrder = 10;
-    mesh.raycast = () => null;
-    return { canvas, texture, mesh, text: null, yaw: null };
+    const plaque = { canvas, texture, mesh, text: null, yaw: null, scaleAt: null }; // (scaleAt: where the scale is across it, [from, to], while it can be pressed)
+    // a ray meets only the scale, and only off real size: the rest never stands in the way of what's behind
+    mesh.raycast = (raycaster, hits) => {
+      if (!plaque.scaleAt) return;
+      const found = [];
+      THREE.Mesh.prototype.raycast.call(mesh, raycaster, found);
+      hits.push(...found.filter((h) => h.uv.x >= plaque.scaleAt[0] && h.uv.x <= plaque.scaleAt[1]));
+    };
+    return plaque;
   }, []);
   useEffect(
     () => () => {
@@ -586,13 +594,15 @@ function XRHeaderLabel({ origin, tool, view }) {
   useFrame((_, delta) => {
     if (!gl.xr.isPresenting) return;
     const text = modeLabel() ?? tool;
-    const icons = headerIcons({ view }); // (Orbit and Gyro Turning are windowed only)
-    const key = `${icons.join()}|${text}`;
+    const icons = headerIcons({ view, input: getLastInput() }); // (Orbit and Gyro Turning are windowed only)
+    const size = scaleLabel(scale);
+    const key = `${icons.join()}|${text}|${size}`;
     if (key !== plaque.text) {
       plaque.text = key;
-      drawHeaderLabel(plaque.canvas, { icons, lines: [text] }, () => (plaque.text = null)); // (an icon loaded: drawn again)
+      plaque.parts = drawHeaderLabel(plaque.canvas, { icons, parts: [text, size] }, () => (plaque.text = null)); // (an icon loaded: drawn again)
       plaque.texture.needsUpdate = true;
     }
+    plaque.scaleAt = scale === 1 ? null : plaque.parts[1];
     const cam = gl.xr.getCamera();
     cam.getWorldPosition(_lblHead);
     cam.getWorldDirection(_lblDir);
@@ -604,7 +614,16 @@ function XRHeaderLabel({ origin, tool, view }) {
     plaque.mesh.position.set(_lblHead.x - Math.sin(plaque.yaw) * LABEL_AHEAD * k, _lblHead.y - LABEL_DOWN * k, _lblHead.z - Math.cos(plaque.yaw) * LABEL_AHEAD * k);
     plaque.mesh.lookAt(_lblHead);
   });
-  return <primitive object={plaque.mesh} />;
+  return (
+    <primitive
+      object={plaque.mesh}
+      onPointerDown={(e) => e.stopPropagation()} // (not on to an object behind it)
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect(SCALE_RESET);
+      }}
+    />
+  );
 }
 
 function Player({ origin, panels, registry, holds, stretcher, onPick, textSize, homeScale, onScale, onResize, resetScale, placing, onPlace, surfaces, previews, menus, onSelect, onFocus, onTransform, children }) {
@@ -1859,7 +1878,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
       {state.tool === 'select' && selected != null && !registry.has(selected) && <SelectedRim id={selected} />}
       {/* (mounted in XR too: it keeps the probes' ripples moving) */}
       {state.tool === 'select' && !immersive && <HoverOutline registry={registry} aimed={aimed} selected={selected} holds={holds} platform={false} />}
-      {inSession && <XRHeaderLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={VIEW_ICONS[state.view] && state.view.startsWith('phone') ? VIEW_ICONS[state.view] : 'vr'} />}
+      {inSession && <XRHeaderLabel origin={origin} tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={VIEW_ICONS[state.view] && state.view.startsWith('phone') ? VIEW_ICONS[state.view] : 'vr'} scale={state.sceneScale} onSelect={onSelect} />}
       {transform && !immersive && <TransformPlacement registry={registry} id={getTransformMenu()} />}
       {transform && inSession && <TransformXRPlacement registry={registry} id={getTransformMenu()} groupRef={transformPanelRef} />}
       <StandIns />

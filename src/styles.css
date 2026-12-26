@@ -453,6 +453,11 @@ body.menu-focus::after { content: ''; position: fixed; inset: 0; z-index: 1; bac
   border-right: 1px solid var(--ui-field-border);
 }
 .header-icons:empty { display: none; }
+/* the scene scale, last, after a | divider: plain text; off real size, pressed for it */
+.header-scale { display: flex; align-items: center; align-self: stretch; margin: 5px 0; padding-left: var(--ui-gap); border-left: 1px solid var(--ui-field-border); font-variant-numeric: tabular-nums; }
+.header-scale button { pointer-events: auto; align-self: stretch; padding: 0 2px; font: inherit; line-height: 1; color: inherit; background: none; border: 0; border-radius: 4px; cursor: pointer; }
+.header-scale button:hover { background: rgba(90, 160, 255, 0.3); }
+.sbs-eye > .header-label { pointer-events: none; }
 
 /* A well (Options → About), read-only: darkened and framed; names dimmed, values beside them, wrapping (as earth-threejs's); About's text can be selected, to copy the version */
 .menu-well {

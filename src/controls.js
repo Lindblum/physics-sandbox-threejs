@@ -46,6 +46,12 @@ export const CONTROLS = {
       { keys: ['Enter', '/', 'Esc'], action: 'Options' },
     ],
   },
+  touch: {
+    tap: 'Use the tool',
+    drag: 'Select: drag an object, let go moving to throw it\nOff objects: orbit',
+    pinch: 'Zoom',
+    twoDrag: 'Pan',
+  },
   pad: {
     L: 'Move around\nSelected: move it\nMenus: step',
     L3: 'Held: move 2× as fast',

@@ -36,6 +36,7 @@ import cloud from 'lineicons/assets/svgs/regular/cloud-2.svg?raw';
 import waterDrop from 'lineicons/assets/svgs/regular/water-drop-1.svg?raw';
 import shirt from 'lineicons/assets/svgs/regular/shirt-1.svg?raw';
 import { SHAPES } from './shapes.js';
+import mouse from 'lineicons/assets/svgs/regular/mouse-2.svg?raw';
 import { orbitObject, orbitUser } from './orbitIcons.js';
 
 // Lineicons ship with a fixed fill; recolour to follow the surrounding text
@@ -281,7 +282,16 @@ ${vibrationBody}
 <path d="M3.5 3.5l17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
 </svg>`;
 
+// the input last touched, in the Header Label (threejs-ui ICONS.md): a tapping finger, a pair of controllers
+const inputIcon = (d) => `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><path d="${d}" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const inputTouch = inputIcon('M9.5 14.75V8.5a1.5 1.5 0 0 1 3 0v4.75l4.4.9a2 2 0 0 1 1.6 2.3l-.5 2.9a3 3 0 0 1-3 2.4h-2.6a3 3 0 0 1-2.4-1.2l-3.3-4.3a1.4 1.4 0 0 1 2.1-1.85ZM6.75 9.9a4.5 4.5 0 1 1 8.5 0');
+const inputXR = inputIcon('M10 7.25a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM6.25 7.25h.01M4.5 10.6l1.15 8.2a1.8 1.8 0 0 0 3.55-.5l-1-7.85M21.5 7.25a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM17.75 7.25h.01M19.5 10.6l-1.15 8.2a1.8 1.8 0 0 1-3.55-.5l1-7.85');
+
 const ICONS = {
+  inputMouse: recolour(mouse),
+  inputTouch,
+  inputPad: controls,
+  inputXR,
   orbitUser, // Controls → Orbit: User
   orbitObject, // Controls → Orbit: Object
   attach,

@@ -33,6 +33,7 @@ import {
   PICK_PREFIX,
   MATERIAL_CHOICES,
   SCALE_RESET,
+  scaleLabel,
   TOOLS,
   TOOL_PREFIX,
   FLOW_ROOT,
@@ -104,7 +105,9 @@ import {
 const xrOptions = {
   // controllers and hands get ray / touch pointers by default; the grips pick
   // up objects and panels themselves (see Grab.jsx), so no grab pointers on the controllers
-  controller: { grabPointer: false },
+  // (minDistance 0: the default 0.2 m is divided by the player's scale, so with the scene enlarged
+  // the ray passed through anything within reach: at 2.5:1, over a metre)
+  controller: { grabPointer: false, rayPointer: { minDistance: 0 } },
   frameRate: 'high',
   // headset emulator on localhost during development only
   emulate: import.meta.env.DEV ? 'metaQuest3' : false,
@@ -1088,12 +1091,13 @@ function HudPanel({ others = {}, panelRef, panels, onSelect, error, size, onResi
 }
 
 /**
- * The Header Label (headerLabel.js), at the top in the middle: the mode icons (the View Mode, Orbit: User / Object,
+ * The Header Label (headerLabel.js), at the top in the middle: the mode icons (the View Mode, Orbit: User / Object, the input last touched,
  * Gyro Turning while it's on), then what's in hand: the selected object's transform mode (Grab, Scale, Rotate:
  * Gizmo.jsx's, read each frame, as it isn't React state), else the tool. Orbit's icon flips while Shift's held with
- * the mouse and keyboard (Shift + right-drag: the other orbit mode).
+ * the mouse and keyboard (Shift + right-drag: the other orbit mode). Last, the scene scale; pressed, back to real size.
  */
-function HeaderLabel({ tool, view, sbs }) {
+function HeaderLabel({ tool, view, scale, onSelect, sbs }) {
+  const input = useSyncExternalStore(subscribeLastInput, getLastInput);
   const [mode, setMode] = useState(null);
   const [orbit, setOrbit] = useState(false);
   const [gyro, setGyro] = useState(false);
@@ -1111,11 +1115,20 @@ function HeaderLabel({ tool, view, sbs }) {
   const label = (
     <div className="header-label">
       <span className="header-icons">
-        {headerIcons({ view: VIEW_ICONS[view], orbit, gyro }).map((name) => (
+        {headerIcons({ view: VIEW_ICONS[view], orbit, input, gyro }).map((name) => (
           <Icon key={name} name={name} />
         ))}
       </span>
       <span className="header-text">{mode ?? tool}</span>
+      <span className="header-scale">
+        {scale === 1 ? (
+          <span title="Scene scale: real size">{scaleLabel(scale)}</span>
+        ) : (
+          <button type="button" onClick={() => onSelect(SCALE_RESET)} title="Scene scale. Press for real size">
+            {scaleLabel(scale)}
+          </button>
+        )}
+      </span>
     </div>
   );
   if (!sbs) return label;
@@ -1574,7 +1587,7 @@ export default function App() {
   // (attached to another object still there: Detach enabled)
   const attached = Boolean(transformOf?.attach?.some((h) => state.bodies.some((b) => b.id !== transformOf.id && b.attach?.some((x) => x.key === h.key))));
   const transform = transformOf ? transformPanel({ ...state, inXR, attached }, transformOf) : null;
-  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames, scale: state.sceneScale }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform, performance: performancePanel({ open: state.performanceOpen, perf }) };
+  const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform, performance: performancePanel({ open: state.performanceOpen, perf }) };
   const leftPanels = [panels.options, ...(panels.view ? [panels.view] : []), panels.performance];
 
   return (
@@ -1635,7 +1648,7 @@ export default function App() {
       )}
       <ColorPicker onPick={(hex) => (pickerFor.current != null ? transformActions.run?.(`${TRANSFORM.color}=${hex}`, pickerFor.current) : onSelect(colorId('paintColor', hex)))} />
       {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
-      {!sessionActive && !state.handheld && <HeaderLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={state.view} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
+      {!sessionActive && !state.handheld && <HeaderLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={state.view} scale={state.sceneScale} onSelect={onSelect} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
     </>
   );
 }
