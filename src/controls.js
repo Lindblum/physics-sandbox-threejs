@@ -44,6 +44,8 @@ export const CONTROLS = {
       { keys: ['S', '/', 'R', '/', 'G'], action: 'Selected: scale / rotate / grab handles (again: hide)' },
       { keys: ['E'], action: 'Edit menu (selected: its own)' },
       { keys: ['Enter', '/', 'Esc'], action: 'Options' },
+      { keys: ['Alt', '2'], action: 'View Mode: Normal (2D)' },
+      { keys: ['Alt', '3'], action: 'View Mode: 3D: SBS (Half)' },
     ],
   },
   touch: {

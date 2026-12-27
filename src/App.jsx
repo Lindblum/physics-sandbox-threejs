@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { Canvas, addAfterEffect, addEffect } from '@react-three/fiber';
 import { XR, createXRStore, useXRSessionModeSupported } from '@react-three/xr';
 import Scene from './Scene.jsx';
+import { useTheme } from './useTheme.js';
 import Icon from './Icon.jsx';
 import { headerIcons, shownOrbit } from './headerLabel.js';
 import { getLastInput, subscribeLastInput, watchXRInput } from './controlsGuide.js';
@@ -16,6 +17,7 @@ import { platformBody, startingBodies, withNewId } from './Physics.jsx';
 import { captureScene, getHistory, record, redo, setupHistory, subscribeHistory, undo } from './history.js';
 import { openScene, saveScene } from './sceneFile.js';
 import { initSound, playPauseChime, playTick, setVolume, wakeSoundInXR } from './sound.js';
+import { useViewKeys } from './viewKeys.js';
 import { gyroName, gyroSupported, requestGyro, restoreGyro, subscribeGyro } from './gyro.js';
 import { focusMenu, gyroUse, orbitMode } from './Gamepad.jsx';
 import { axisSpace, modeLabel } from './Gizmo.jsx';
@@ -1238,6 +1240,7 @@ function Panel({ panel, onSelect, error, size, onResize, stretch, right }) {
 
 export default function App() {
   const [viewerState, actions] = useViewerState();
+  const [theme, setTheme] = useTheme('physics-sandbox'); // Options → Display → Theme
   useKeyboard(actions, viewerState.menuOpen);
   useEffect(initSound, []);
   // the objects' Rapier bodies, by id (see Physics.jsx): where they are now, for saving
@@ -1285,7 +1288,7 @@ export default function App() {
   useEffect(() => setPerf({ vsync: viewerState.vsync }), [viewerState.vsync]);
   useEffect(() => watchPerf(viewerState.performanceOpen), [viewerState.performanceOpen]);
   const perf = useSyncExternalStore(subscribePerf, getPerf);
-  const state = { ...viewerState, view, ...history, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
+  const state = { ...viewerState, theme, view, ...history, throttled: perf.heavy ? THROTTLED_KINDS : NONE };
   const passthroughAvailable = Boolean(support.ar) || phone;
   // Phone AR's single view shows the windowed panel over the scene rather than
   // a panel in it: the motion-sensor view is the page itself, an AR session
@@ -1556,6 +1559,7 @@ export default function App() {
     }
     else if (MODEL_LISTS.some((list) => list.id === id)) actions.setModel(value);
     else if (id === 'material' || MATERIAL_LISTS.some((list) => list.id === id)) actions.setMaterial(value);
+    else if (id === 'theme') setTheme(value);
     else if (id === 'background') actions.setBackground(value);
     else if (id === 'view') selectView(value);
   };
@@ -1572,6 +1576,15 @@ export default function App() {
       actions.setScreenView(next);
     }
   };
+  // Alt + 2: Normal; Alt + 3: 3D: SBS (Half)
+  useViewKeys({
+    view,
+    views,
+    pick: (next) => {
+      playTick();
+      selectView(next);
+    },
+  });
   const labels = useMemo(() => possibleLabels({ passthroughAvailable, views }), [passthroughAvailable, views]);
   const sliderNames = useMemo(() => possibleSliderNames({ passthroughAvailable, views }), [passthroughAvailable, views]);
   const halfNames = useMemo(() => possibleHalfNames({ passthroughAvailable, views }), [passthroughAvailable, views]);
@@ -1588,7 +1601,7 @@ export default function App() {
   const attached = Boolean(transformOf?.attach?.some((h) => state.bodies.some((b) => b.id !== transformOf.id && b.attach?.some((x) => x.key === h.key))));
   const transform = transformOf ? transformPanel({ ...state, inXR, attached }, transformOf) : null;
   const panels = { options: optionsPanel({ open: state.menuOpen, status, items, labels, sliderNames, halfNames }), view: views.includes('hmd') ? viewPanel(inXR) : null, tools, transform, performance: performancePanel({ open: state.performanceOpen, perf }) };
-  const leftPanels = [panels.options, ...(panels.view ? [panels.view] : []), panels.performance];
+  const leftPanels = [panels.options, panels.performance, ...(panels.view ? [panels.view] : [])];
 
   return (
     <>

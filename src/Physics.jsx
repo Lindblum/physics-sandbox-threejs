@@ -20,6 +20,7 @@ import { pulseHand } from './grip.js';
 import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
 import { iconSvg, modelIcon } from './Icon.jsx';
+import { ui } from './theme.js';
 import { ParticleSystem } from './particles.js';
 import { impact, pop, scrape, setListener, updateSounds } from './sound.js';
 import { begin, commit, drop } from './history.js';
@@ -1319,12 +1320,13 @@ const labelIcons = new Map(); // icon name -> Image (an SVG, drawn once it's loa
 /** Icon `name` as an image for a canvas (null till it's loaded: the label's drawn again then, see the cache keys). */
 function labelIcon(name) {
   if (!name) return null;
-  if (!labelIcons.has(name)) {
+  const key = `${ui.text} ${name}`; // (one for each theme's colour)
+  if (!labelIcons.has(key)) {
     const img = new Image();
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg(name, '#e8ecf2'))}`;
-    labelIcons.set(name, img);
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg(name, ui.text))}`;
+    labelIcons.set(key, img);
   }
-  const img = labelIcons.get(name);
+  const img = labelIcons.get(key);
   return img.complete && img.naturalWidth ? img : null;
 }
 
@@ -1337,7 +1339,7 @@ function labelIcon(name) {
 function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
   const names = [icon].flat().filter(Boolean);
   const imgs = names.map(labelIcon);
-  const key = `${text}|${names.join(',')}|${imgs.filter(Boolean).length}|${body}|${font}|${u}`;
+  const key = `${ui.id}|${text}|${names.join(',')}|${imgs.filter(Boolean).length}|${body}|${font}|${u}`;
   if (labelTextures.has(key)) return labelTextures.get(key);
   if (labelTextures.size > 200) {
     for (const t of labelTextures.values()) t.texture.dispose();
@@ -1377,7 +1379,7 @@ function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
   ctx.lineTo(x0, y0 + r);
   ctx.arcTo(x0, y0, x0 + r, y0, r);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(10, 14, 28, 0.85)'; // (--ui-panel-bg, a little firmer over the scene)
+  ctx.fillStyle = ui.label; // (a little firmer than the panels, over the scene)
   ctx.fill();
   ctx.strokeStyle = border;
   ctx.lineWidth = line;
@@ -1387,7 +1389,7 @@ function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
   imgs.forEach((img, i) => img && ctx.drawImage(img, x + i * (iconPx + iconGap), (body - iconPx) / 2, iconPx, iconPx));
   x += icons;
   ctx.font = fontCss;
-  ctx.fillStyle = '#e8ecf2'; // (--text)
+  ctx.fillStyle = ui.text;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, x, body / 2 + font * 0.05);
@@ -1402,7 +1404,7 @@ function drawLabel({ text, icon, body, tail, font, weight, u, border, line }) {
 
 /** A label for XR, drawn big (its height in the world: LABEL_H_M for the box, more for the tail). */
 function labelTexture(text, icon) {
-  return drawLabel({ text, icon, body: 96, tail: 22, font: 56, weight: 600, u: 3.2, border: 'rgba(255, 255, 255, 0.35)', line: 3 });
+  return drawLabel({ text, icon, body: 96, tail: 22, font: 56, weight: 600, u: 3.2, border: ui.ink(0.35), line: 3 });
 }
 
 /** A mass as people say it: grams, kilograms or tonnes, to three figures. */
@@ -1457,7 +1459,7 @@ const _at = new THREE.Vector3();
  */
 function menuLabelTexture(text, ts, icon) {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const e = drawLabel({ text, icon, body: Math.round(30 * ts * dpr), tail: Math.round(7 * ts * dpr), font: 14 * ts * dpr, weight: 400, u: ts * dpr, border: 'rgba(255, 255, 255, 0.14)', line: dpr });
+  const e = drawLabel({ text, icon, body: Math.round(30 * ts * dpr), tail: Math.round(7 * ts * dpr), font: 14 * ts * dpr, weight: 400, u: ts * dpr, border: ui.border, line: dpr });
   return { ...e, height: e.total / dpr }; // (CSS px, the tail's included)
 }
 

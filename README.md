@@ -93,7 +93,7 @@ Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object 
 | Orbit / zoom, move | Drag / scroll | Walk; left stick moves (the way the left controller points), right stick turns |
 | Menus by stick | | Press a stick in (L3 / R3): it works the panels docked on its controller (its probe turns orange): up / down through them, left / right sets a slider, A / X chooses, B / Y goes back a level; press it again to move |
 | Performance | The gauge button (top left, beneath Options): frame rate, CPU and GPU load, draw calls, triangles, resolution, cache; it doesn't pause | Docked on the left controller, above View |
-| Panels | `Enter` / `Esc` toggles Options; `E` toggles Edit (the selected object's, or the panel); `1` … `9`, `0` tools, `G` gravity, `P` pause, `M` mute, `R` reset | View and Options dock on the left controller, Edit on the right; hold a grip on a panel to move it, tap twice to dock / undock, three times to bring them all |
+| Panels | `Enter` / `Esc` toggles Options; `Alt+2` View Mode: Normal, `Alt+3` 3D: SBS (Half); `E` toggles Edit (the selected object's, or the panel); `G` gravity, `P` pause, `M` mute, `R` reset | View and Options dock on the left controller, Edit on the right; hold a grip on a panel to move it, tap twice to dock / undock, three times to bring them all |
 
 ### Gamepad (windowed)
 

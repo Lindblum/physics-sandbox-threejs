@@ -9,8 +9,9 @@ import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX } from './transformMenu.js';
 import { XR_RESOLUTION } from './xrResolution.js';
 import { MATERIALS, isAllowed, materialById, materialKind } from './materials.js';
 import { SHAPES } from './shapes.js';
-import { INPUT_NAMES, controlsGuide } from './controlsGuide.js';
+import { controlsGuide } from './controlsGuide.js';
 import { CONTROLS } from './controls.js';
+import { THEMES, themeLabel, themeOptions } from './theme.js';
 
 export const MENU_TITLE = 'Physics Sandbox';
 
@@ -608,13 +609,13 @@ export function menuItems(state, env) {
   });
   // Controls: the gyro's settings, then a drawing of what the input last touched does (controlsGuide.js)
   const input = env.input ?? 'mk';
-  const controls = group('controls', `Controls: ${INPUT_NAMES[input]}`, 'controls', ['orbit', 'gyroTurning', 'findGyro', 'gyroSensitivity']);
+  const controls = group('controls', 'Controls', 'controls', ['orbit', 'gyroTurning', 'findGyro', 'gyroSensitivity']);
   if (controls.group.open) controls.group.guide = controlsGuide(input, CONTROLS);
   return [
     group('file', 'File', 'file', ['new', 'open', 'save']),
     group('physics', 'Scene', 'scene', ['gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset', 'clear']),
     controls,
-    group('display', 'Display', 'display', ['view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
+    group('display', 'Display', 'display', ['theme', 'view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
     {
       // (read-only; its text can be selected, to copy the version)
@@ -714,6 +715,13 @@ function settingsById(state, env) {
         }),
         state.background,
       ),
+    },
+    {
+      id: 'theme', // (state.theme: the one shown, the system's light or dark until one's chosen)
+      label: `Theme: ${themeLabel(state.theme)}`,
+      icon: 'theme',
+      title: "The menus' colours (until you choose, your system's light or dark)",
+      dropdown: dropdown(state, 'theme', themeOptions(), state.theme),
     },
     {
       id: 'view',
@@ -911,12 +919,13 @@ function labelSets(env) {
   for (const flag of [false, true])
     for (const background of backgrounds)
       for (const view of env.views)
-        for (const item of Object.values(settingsById({ physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10, orbit: flag ? 'object' : 'user', gyroTurning: flag, gyroSensitivity: 1, globalAxes: flag }, env))) {
+        for (const item of Object.values(settingsById({ theme: 'light', physicsRate: 60, grainDetail: 1, clothDetail: 1, liquidDetail: 56, gravity: flag, paused: flag, grid: flag, collisionMesh: flag, reflections: flag, refraction: flag, shadows: flag, glowLights: flag, surfaceDetail: flag, liquidSurfaces: flag, particles: flag ? 'high' : 'low', volume: 1, vibration: 1, background, view, dropdowns: [], textSize: 1, controllerGuide: flag, vsync: flag, xrResolution: 1, xrResolutionActive: null, stereoDepth: 1, stereoConvergence: 10, orbit: flag ? 'object' : 'user', gyroTurning: flag, gyroSensitivity: 1, globalAxes: flag }, env))) {
           labels.add(item.label);
           if (item.slider) sliderNames.add(splitLabel(item.label).name);
           if (item.half) halfNames.add(splitLabel(item.label).name);
         }
   // the sliders' widest values, and XR Control Guides both ways
+  for (const theme of THEMES) labels.add(`Theme: ${themeLabel(theme)}`);
   labels.add(`Text Size: ${percent(TEXT_SIZE.max)}`);
   labels.add(`Volume: ${percent(VOLUME.max)}`);
   labels.add(`Physics Rate: ${PHYSICS_RATE.max} Hz`);
@@ -932,7 +941,6 @@ function labelSets(env) {
     labels.add(`XR Control Guides: ${flag ? 'On' : 'Off'}`);
     labels.add(`VSync: ${flag ? 'On' : 'Off'}`);
   }
-  for (const name of Object.values(INPUT_NAMES)) labels.add(`Controls: ${name}`);
   // the gyro's, whatever's connected
   labels.add('Gyro Turning: No Gyro Found');
   labels.add(`Gyro Sensitivity: ${percent(GYRO_SENSITIVITY.max)}`);

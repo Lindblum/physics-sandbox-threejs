@@ -35,6 +35,7 @@ import { playTick } from './sound.js';
 import { getPicker } from './ColorPicker.jsx';
 import { AttachMode, Attachments, attach, attachTarget, attachingId, startAttach, stopAttach, useAttaching } from './Attach.jsx';
 import { drawHeaderLabel, headerIcons } from './headerLabel.js';
+import { getTheme, subscribeTheme, ui } from './theme.js';
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -426,7 +427,7 @@ const BUBBLE_RADIUS = 12; // px: the panel's corners (--ui-panel-radius)
 function bubble(el, side, tailY) {
   const w = el.offsetWidth; // (its own px, not as drawn: in 3D: SBS (Half) a copy's squeezed to half its width)
   const h = el.offsetHeight;
-  const key = `${side}:${w.toFixed(2)}:${h.toFixed(2)}:${tailY.toFixed(1)}`;
+  const key = `${ui.id}:${side}:${w.toFixed(2)}:${h.toFixed(2)}:${tailY.toFixed(1)}`;
   if (el.dataset.bubble === key) return;
   el.dataset.bubble = key;
   const t = BUBBLE_TAIL;
@@ -441,7 +442,7 @@ function bubble(el, side, tailY) {
   const svg =
     `<svg xmlns='http://www.w3.org/2000/svg' width='${n(w + t)}' height='${n(h)}' viewBox='0 0 ${n(w + t)} ${n(h)}' preserveAspectRatio='none'>` +
     `<clipPath id='c'><path d='${d}'/></clipPath>` +
-    `<path d='${d}' fill='rgba(10,14,28,0.72)' stroke='rgba(255,255,255,0.14)' stroke-width='2' stroke-linejoin='round' clip-path='url(#c)'/></svg>`; // (--panel, --border: the stroke's inner half, 1 px)
+    `<path d='${d}' fill='${ui.panel}' stroke='${ui.border}' stroke-width='2' stroke-linejoin='round' clip-path='url(#c)'/></svg>`; // (--panel, --border: the stroke's inner half, 1 px)
   el.style.setProperty('--bubble-clip', `path('${d}')`);
   el.style.setProperty('--bubble-bg', `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
 }
@@ -502,7 +503,8 @@ function TransformXRPlacement({ registry, id, groupRef }) {
   // its speech bubble's tail: a triangle from the panel's edge to just short of the object, the panel's slab colour
   const tail = useRef(null);
   const tailGeometry = useMemo(() => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3)), []);
-  const tailMaterial = useMemo(() => new THREE.MeshBasicMaterial({ color: 0x1c2230, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }), []);
+  const theme = useSyncExternalStore(subscribeTheme, getTheme);
+  const tailMaterial = useMemo(() => new THREE.MeshBasicMaterial({ color: ui.slab, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }), [theme]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => (tailGeometry.dispose(), tailMaterial.dispose()), [tailGeometry, tailMaterial]);
   useFrame(() => {
     const g = groupRef.current;
@@ -596,7 +598,7 @@ function XRHeaderLabel({ origin, tool, view, scale, onSelect }) {
     const text = modeLabel() ?? tool;
     const icons = headerIcons({ view, input: getLastInput() }); // (Orbit and Gyro Turning are windowed only)
     const size = scaleLabel(scale);
-    const key = `${icons.join()}|${text}|${size}`;
+    const key = `${ui.id}|${icons.join()}|${text}|${size}`;
     if (key !== plaque.text) {
       plaque.text = key;
       plaque.parts = drawHeaderLabel(plaque.canvas, { icons, parts: [text, size] }, () => (plaque.text = null)); // (an icon loaded: drawn again)
