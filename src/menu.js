@@ -5,6 +5,8 @@
 // slider sets a value along its track; the rest toggle when pressed.
 
 import { ABOUT_LINKS, LINK_PREFIX, aboutRows } from './about.js';
+import { CAMERA_ITEMS, cameraItems } from './eye/options.js';
+import { gamepadItem } from './gamepads.js';
 import { TRANSFORM, TRANSFORM_MATERIAL_PREFIX } from './transformMenu.js';
 import { XR_RESOLUTION } from './xrResolution.js';
 import { MATERIALS, isAllowed, materialById, materialKind } from './materials.js';
@@ -609,13 +611,13 @@ export function menuItems(state, env) {
   });
   // Controls: the gyro's settings, then a drawing of what the input last touched does (controlsGuide.js)
   const input = env.input ?? 'mk';
-  const controls = group('controls', 'Controls', 'controls', ['orbit', 'gyroTurning', 'findGyro', 'gyroSensitivity']);
+  const controls = group('controls', 'Controls', 'controls', ['orbit', 'gamepad', 'gyroTurning', 'findGyro', 'gyroSensitivity', ...CAMERA_ITEMS]);
   if (controls.group.open) controls.group.guide = controlsGuide(input, CONTROLS);
   return [
     group('file', 'File', 'file', ['new', 'open', 'save']),
     group('physics', 'Scene', 'scene', ['gravity', 'simulation', 'globalAxes', 'physicsRate', 'grainDetail', 'clothDetail', ...ALLOW.map((a) => a.id), 'reset', 'clear']),
     controls,
-    group('display', 'Display', 'display', ['theme', 'view', 'stereoDepth', 'stereoConvergence', 'background', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles', 'vsync', 'xrResolution']),
+    group('display', 'Display', 'display', ['theme', 'view', 'stereoDepth', 'stereoConvergence', 'background', 'vsync', 'xrResolution', 'grid', 'collisionMesh', 'reflections', 'refraction', 'shadows', 'glowLights', 'surfaceDetail', 'liquidSurfaces', 'liquidDetail', 'particles']),
     group('accessibility', 'Accessibility', 'accessibility', ['volume', 'vibration', 'textSize', 'controllerGuide']),
     {
       // (read-only; its text can be selected, to copy the version)
@@ -632,6 +634,11 @@ function settingsById(state, env) {
   const screenStereo = SCREEN_STEREO_VIEWS.includes(state.view);
   const inXRView = XR_VIEWS.includes(state.view);
   const gyro = env.gyro ?? {}; // { supported (WebHID), name (the connected pad, or null), status }
+  // Camera, Camera Tracking (its panel), Head Tracking and Head Turning (eye/options.js; HeadCamera.jsx)
+  const tracking = cameraItems(state, env, (choices, current) => dropdown(state, 'camera', choices, current), {
+    recentre: 'Set Home Position, in Camera Tracking',
+    turning: 'The reticle aims with it',
+  }).map((item) => (inXRView ? { ...item, disabled: true, dropdown: undefined, title: 'Not in XR: the headset follows your head there' } : item));
   const noWebHID = "This browser can't read a gamepad's gyro (it needs WebHID: Chrome or Edge on a computer)";
   const items = [
     // --- Controls: what the view turns round (Gamepad.jsx's orbitMode), then a gamepad's gyro beside the right stick (gyro.js; as earth-threejs) ---
@@ -646,6 +653,7 @@ function settingsById(state, env) {
           ? 'The right stick and right-drag orbit round the selected object (none: the middle). R3 or Select switches it'
           : 'The right stick and right-drag turn the view round you, where you stand. R3 or Select switches it',
     },
+    gamepadItem(state.gamepad, env.gamepads, (choices, current) => dropdown(state, 'gamepad', choices, current), inXRView), // (gamepads.js)
     {
       id: 'gyroTurning',
       label: `Gyro Turning: ${state.gyroTurning ? 'On' : 'Off'}`,
@@ -678,6 +686,7 @@ function settingsById(state, env) {
       disabled: !gyro.name || !state.gyroTurning || inXRView,
       title: !state.gyroTurning ? 'Turn Gyro Turning on first' : gyro.name ? 'How far the view turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
     },
+    ...tracking,
     {
       id: 'stereoDepth',
       label: `3D Depth: ${percent(state.stereoDepth)}`,
@@ -942,6 +951,8 @@ function labelSets(env) {
     labels.add(`VSync: ${flag ? 'On' : 'Off'}`);
   }
   // the gyro's, whatever's connected
+  labels.add('Camera: Integrated Camera'); // (a longer name's cut short)
+  labels.add('Gamepad: Switch Pro Controller');
   labels.add('Gyro Turning: No Gyro Found');
   labels.add(`Gyro Sensitivity: ${percent(GYRO_SENSITIVITY.max)}`);
   labels.add('Gyro Controller: No Gyro in It');

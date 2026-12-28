@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { cameraPanelOpen } from './menuFocus.js';
 import { playTick } from './sound.js';
 import { flashLocked } from './Physics.jsx';
 import { moveGrains, pourAnchor, pourCentre, pours, releaseGrains, takeWholePour } from './grains.js';
@@ -534,7 +535,7 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
     if (selected == null) return;
     const modes = { KeyS: 'scale', KeyR: 'rotate', KeyG: 'grab' };
     const onKey = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest?.('input, select, textarea')) return;
+      if (cameraPanelOpen() || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest?.('input, select, textarea')) return;
       if (e.code === 'Tab' && !e.shiftKey && !e.target.closest?.('.hud-stack')) cycleAxisLock();
       else if (['KeyX', 'KeyY', 'KeyZ'].includes(e.code)) setAxisLock(e.code.charCodeAt(3) - 88);
       else if (modes[e.code] && !e.shiftKey) setGizmoMode(modes[e.code]); // (Shift+G: gravity, App.jsx)

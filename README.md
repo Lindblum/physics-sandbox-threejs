@@ -73,7 +73,7 @@ Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object 
 | File | New (an empty disc), Load (.glb), Save (.glb) |
 | Scene | Gravity On / Off, Simulation Running / Paused, Physics Rate (30 to 240 Hz), Grain Detail and Cloth Detail (25 to 200 %: how fine pours and cloth are made), Soft Bodies / Jiggle / Fluids / Cloth / Grains / Particles On / Off (two to a row) (Off: that kind of material can't be made, Random skips it, and those already on the disc are taken away, since they can cost a lot), Reset Objects / Clear Objects (every object gone but the platform, two to a row) |
 | Controls | What the input last touched does: the mouse and keys, a gamepad or the XR controllers, drawn and labelled |
-| Display | View Mode, Background (Solid, Skybox, Passthrough), Show Grid (every 10 cm over the floor, up to 2 m), Show Collision Mesh (each object's collider in purple lines, its near-side edges: solid where seen, dashed where its surface hides them), VSync, XR Resolution, and the costly effects, each to turn down where frames run short: Reflections, Refraction (off at first in a headset; Glass and Ice bend what is behind them, translucent things such as Flubber, Honey and Water showing through them as solid stand-ins in their colour, and themselves blending rather than bending), Shadows, Glow Lights, Surface Detail, Liquid Surfaces (Smooth metaballs / Droplets) and their detail, Particles (High / Low). With the skybox behind, Reflections mirror it (brightened, with a studio's lights for highlights): plainly in polished metals, mercury, glass and ice; with a solid colour or passthrough, a neutral studio |
+| Display | View Mode, Background (Solid, Skybox, Passthrough), VSync, XR Resolution, Show Grid (every 10 cm over the floor, up to 2 m), Show Collision Mesh (each object's collider in purple lines, its near-side edges: solid where seen, dashed where its surface hides them), and the costly effects, each to turn down where frames run short: Reflections, Refraction (off at first in a headset; Glass and Ice bend what is behind them, translucent things such as Flubber, Honey and Water showing through them as solid stand-ins in their colour, and themselves blending rather than bending), Shadows, Glow Lights, Surface Detail, Liquid Surfaces (Smooth metaballs / Droplets) and their detail, Particles (High / Low). With the skybox behind, Reflections mirror it (brightened, with a studio's lights for highlights): plainly in polished metals, mercury, glass and ice; with a solid colour or passthrough, a neutral studio |
 | Accessibility | Volume, Vibration (to 200%), Text Size, XR Control Guides |
 | Edit (its own panel, top right; its bottom-left corner resizes it, as Options' bottom-right does Options, each size remembered; its buttons flow into as many columns as its width fits; the gamepad's X opens it, nothing selected) | Undo, Redo; Add Object: opened, it takes up Add Object (closed again, back to Select; Paste is taken up by the Object menu's Copy/Paste, Ctrl+C / Ctrl+X, Ctrl+V), and holds Model: Import…, then the dropdowns Polyhedral, Curved and Imported (what Add Object makes); Material: Random, then a dropdown for each kind, simplest first: Rigid, Jiggle, Soft, Cloth, Grains, Liquids, Gases & Plasma (the one holding the material chosen reads, say, "Rigid: Steel") |
 
@@ -92,8 +92,8 @@ Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object 
 | Held object | | Thumbstick up / down pushes it away / reels it in, left / right rolls it |
 | Orbit / zoom, move | Drag / scroll | Walk; left stick moves (the way the left controller points), right stick turns |
 | Menus by stick | | Press a stick in (L3 / R3): it works the panels docked on its controller (its probe turns orange): up / down through them, left / right sets a slider, A / X chooses, B / Y goes back a level; press it again to move |
-| Performance | The gauge button (top left, beneath Options): frame rate, CPU and GPU load, draw calls, triangles, resolution, cache; it doesn't pause | Docked on the left controller, above View |
-| Panels | `Enter` / `Esc` toggles Options; `Alt+2` View Mode: Normal, `Alt+3` 3D: SBS (Half); `E` toggles Edit (the selected object's, or the panel); `G` gravity, `P` pause, `M` mute, `R` reset | View and Options dock on the left controller, Edit on the right; hold a grip on a panel to move it, tap twice to dock / undock, three times to bring them all |
+| Performance | `Alt+P` or the gauge button (top left, beneath Options), closed as the page starts: frame rate, CPU and GPU load, draw calls, triangles, resolution, cache; it doesn't pause | Docked on the left controller, above View |
+| Panels | `Enter` / `Esc` toggles Options (`Esc` in Add Object or Paste: back to Select first); `Alt+2` View Mode: Normal, `Alt+3` 3D: SBS (Half); `C` Camera Tracking (a camera chosen); `E` toggles Edit (the selected object's, or the panel); `G` gravity, `P` pause, `M` mute, `R` reset | View and Options dock on the left controller, Edit on the right; hold a grip on a panel to move it, tap twice to dock / undock, three times to bring them all |
 
 ### Gamepad (windowed)
 
@@ -110,6 +110,16 @@ Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object 
 
 The selected object is held while the sticks or triggers move it, and let go (still) once they've rested a moment: then its new size is its own, collider and mass too.
 
+### Camera Tracking (windowed)
+
+The webcam as a control (`src/eye/`, threejs-ui's shared files, first made for archery-threejs), read on this device with MediaPipe's face landmarker and never sent. Options → Controls:
+
+- **Camera**: the webcam facing you. **Camera Tracking** (`C`): its panel, with the picture, Set Home Position, Camera FoV and both features' finer settings. The simulation pauses while it's open.
+- **Head Tracking**: the camera leans the way your head moves from home, on top of the mouse, gamepad and gyro (`src/HeadCamera.jsx`); it doesn't go through the floor or solid objects.
+- **Head Turning**: the view turns with your face from home, and back with it, on top of where the controls point it.
+
+Here R3 switches Orbit, so home is set in the panel only (its button, R3 there, or a right click on the picture). Near the edge of the picture, a dashed outline shows where your head is.
+
 ### Undo / Redo
 
 Each action takes a snapshot of the scene as it starts (`src/history.js`): making, pasting, deleting, painting, changing an object's material, resizing it, dragging or throwing it (a press that moves it less than 1 cm, to select it, doesn't count), Reset Objects, New and Open. A snapshot is every object where it is and how it's moving then, a pour's grains each where it is. Undo puts the scene back as it was before the last action, and the physics carries on from there; Redo does it again. Nothing runs between actions; 30 steps are kept each way, and a new action clears Redo. Gravity and the options aren't part of it.
@@ -119,6 +129,7 @@ Each action takes a snapshot of the scene as it starts (`src/history.js`): makin
 - `src/materials.csv`, `src/materials.js`: the materials table and its reader
 - `src/shapes.js`: the shapes, their colliders and icons
 - `src/Gamepad.jsx`: the gamepad, windowed
+- `src/eye/`, `src/HeadCamera.jsx`: Camera Tracking (shared), and what it does to the windowed camera
 - `src/CameraBounds.jsx`: the windowed camera kept out of the floor and solid objects (orbiting, zooming, panning and the gamepad all stop at them; gases, fog and grains it passes through)
 - `src/touchBall.js`, `src/Reticle.jsx`: the touch ball (grid-game-threejs's), as the XR probes and the select reticle
 - `src/imports.js`: Model → Import: reading 3D files, and keeping them in IndexedDB

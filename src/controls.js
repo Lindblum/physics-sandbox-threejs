@@ -43,9 +43,12 @@ export const CONTROLS = {
       { keys: ['X', '/', 'Y', '/', 'Z'], action: 'Selected: that axis alone' },
       { keys: ['S', '/', 'R', '/', 'G'], action: 'Selected: scale / rotate / grab handles (again: hide)' },
       { keys: ['E'], action: 'Edit menu (selected: its own)' },
+      { keys: ['Esc'], action: 'Add Object, Paste: back to Select' },
       { keys: ['Enter', '/', 'Esc'], action: 'Options' },
+      { keys: ['C'], action: 'Camera Tracking' },
       { keys: ['Alt', '2'], action: 'View Mode: Normal (2D)' },
       { keys: ['Alt', '3'], action: 'View Mode: 3D: SBS (Half)' },
+      { keys: ['Alt', 'P'], action: 'Performance on / off' },
     ],
   },
   touch: {

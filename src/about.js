@@ -18,8 +18,8 @@ export const openLink = (id) => window.open(id.slice(LINK_PREFIX.length), '_blan
 export const aboutRows = (title) => [
   [title, 'Pick up, throw and stack objects of different materials, on the screen or in XR', 0],
   ['Version', commit ? `${version} (${commit}), ${date}` : `${version} (development)`, 0],
-  ['Built With', `three.js r${REVISION}, React ${REACT}, react-three (fiber, drei, xr), Rapier, Lineicons`, 0],
+  ['Built With', `three.js r${REVISION}, React ${REACT}, react-three (fiber, drei, xr), Rapier, MediaPipe, Lineicons`, 0],
   ['Source', SOURCE, 0],
-  ['Assets', 'Sky: ESO/S. Brunier (CC BY 4.0), recoloured', 0],
-  ['Privacy', 'Nothing you do here is sent anywhere: files you open or import are read on this device. Settings are kept in this browser', 0],
+  ['Assets', 'Sky: ESO/S. Brunier (CC BY 4.0), recoloured. Face model: MediaPipe (Google)', 0],
+  ['Privacy', 'Nothing you do here is sent anywhere: files you open or import are read on this device, and so is the camera, if you turn it on. Settings are kept in this browser', 0],
 ];

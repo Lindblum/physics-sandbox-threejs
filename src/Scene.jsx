@@ -26,9 +26,11 @@ import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
 import { SideBySide, sbsEyes } from './SideBySide.jsx';
 import { StandIns } from './StandIns.jsx';
+import { HeadCamera, unleaned } from './HeadCamera.jsx';
 import { GamepadControls, focusMenu, look, orbitAbout, orbitMode, placeSize, selectedCentre, turnHeld } from './Gamepad.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
+import { cameraPanelOpen } from './menuFocus.js';
 import { getLastInput } from './controlsGuide.js';
 import { record } from './history.js';
 import { playTick } from './sound.js';
@@ -1237,13 +1239,15 @@ function SmoothWheelZoom() {
     }
     const step = pending.current * (1 - Math.exp(-ZOOM_EASE * Math.min(dt, 0.1)));
     pending.current -= step;
-    _zoomOffset.subVectors(camera.position, controls.target);
-    const distance = _zoomOffset.length();
-    const to = THREE.MathUtils.clamp(distance * Math.exp(step), controls.minDistance, controls.maxDistance);
-    if (to === distance) pending.current = 0; // (at its nearest or furthest: no more to come)
-    camera.position.copy(controls.target).addScaledVector(_zoomOffset, to / distance);
-    const pushed = cameraBounds.keepOut?.(camera.position);
-    if (pushed && pushed.lengthSq() > 1e-10 && step < 0) pending.current = 0; // (zooming in against something: no further)
+    unleaned(camera, () => {
+      _zoomOffset.subVectors(camera.position, controls.target);
+      const distance = _zoomOffset.length();
+      const to = THREE.MathUtils.clamp(distance * Math.exp(step), controls.minDistance, controls.maxDistance);
+      if (to === distance) pending.current = 0; // (at its nearest or furthest: no more to come)
+      camera.position.copy(controls.target).addScaledVector(_zoomOffset, to / distance);
+      const pushed = cameraBounds.keepOut?.(camera.position);
+      if (pushed && pushed.lengthSq() > 1e-10 && step < 0) pending.current = 0; // (zooming in against something: no further)
+    });
   });
   return null;
 }
@@ -1284,8 +1288,10 @@ function MouseLook({ selected, registry, pointed }) {
         orbit = { x: e.clientX, y: e.clientY };
         const pivot = controls.enabled && (dx || dy) ? selectedCentre(sel.current.selected, sel.current.registry, _pivot) : null;
         if (pivot) {
-          orbitAbout(camera, controls, pivot, -dx * k, dy * k); // (the world dragged round it, as grabbed)
-          controls.update();
+          unleaned(camera, () => {
+            orbitAbout(camera, controls, pivot, -dx * k, dy * k); // (the world dragged round it, as grabbed)
+            controls.update();
+          });
         }
       }
       if (!last) return;
@@ -1293,13 +1299,15 @@ function MouseLook({ selected, registry, pointed }) {
       const dy = e.clientY - last.y;
       last = { x: e.clientX, y: e.clientY };
       if (!controls.enabled || (!dx && !dy)) return; // (an object's being turned instead)
-      if (e.shiftKey !== orbitMode.on) {
-        // Controls → Orbit: Object (or, User, with Shift; Object with Shift: looks): orbit round the selected object, or
-        // the scene's origin with nothing selected
-        const pivot = selectedCentre(sel.current.selected, sel.current.registry, _pivot) ?? _pivot.set(0, 0, 0);
-        orbitAbout(camera, controls, pivot, -dx * k, dy * k);
-      } else look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
-      controls.update();
+      unleaned(camera, () => {
+        if (e.shiftKey !== orbitMode.on) {
+          // Controls → Orbit: Object (or, User, with Shift; Object with Shift: looks): orbit round the selected object, or
+          // the scene's origin with nothing selected
+          const pivot = selectedCentre(sel.current.selected, sel.current.registry, _pivot) ?? _pivot.set(0, 0, 0);
+          orbitAbout(camera, controls, pivot, -dx * k, dy * k);
+        } else look(camera, controls, dx * k, dy * k); // (inverted: the scene dragged round, as grabbing it)
+        controls.update();
+      });
     };
     const onUp = (e) => {
       if (e.button === 2) last = null;
@@ -1459,7 +1467,7 @@ function Grid() {
  * `bodies` / `setBodies`: the objects (see Physics.jsx); `registry`: their bodies, by id.
  * `menuOverlay`: the page shows Options over the scene (Phone AR), so no panel in it.
  */
-export default function Scene({ state, panels, onSelect, menuOverlay, phone, bodies, setBodies, registry, onScale, resetScale, setClip }) {
+export default function Scene({ state, tracking, panels, onSelect, menuOverlay, phone, bodies, setBodies, registry, onScale, resetScale, setClip }) {
   const inSession = useXR((s) => s.mode === 'immersive-vr' || s.mode === 'immersive-ar');
   const inAR = useXR((s) => s.mode === 'immersive-ar');
   // a phone's AR session drawn as two lens-corrected eyes
@@ -1521,7 +1529,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
   useEffect(() => {
     if (attaching == null) return;
     const onKey = (e) => {
-      if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
+      if (cameraPanelOpen() || (e.target instanceof Element && e.target.closest('input, textarea, select'))) return;
       if (e.key === 'Escape') stopAttach();
       else if (e.key === 'Enter' && attachTarget() != null) attach.now();
       else return;
@@ -1956,6 +1964,7 @@ export default function Scene({ state, panels, onSelect, menuOverlay, phone, bod
           <OrbitControls makeDefault target={LOOK_AT} enableDamping minDistance={0.3} maxDistance={20} mouseButtons={{ LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }} />
           <SmoothWheelZoom />
           <MouseLook selected={selected} registry={registry} pointed={pointed} />
+          <HeadCamera tracking={tracking} settings={state} enabled={!immersive} />
         </IfInSessionMode>
       )}
     </>

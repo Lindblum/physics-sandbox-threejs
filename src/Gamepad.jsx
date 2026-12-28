@@ -7,11 +7,13 @@ import { MENU_TOGGLE, TOOLS_TOGGLE, TOOL_PREFIX, focusables, gridStep, slideEndI
 import { playTick } from './sound.js';
 import { flashLocked } from './Physics.jsx';
 import { takeGyro } from './gyro.js';
-import { setMenuFocus } from './menuFocus.js';
+import { cameraPanelOpen, setMenuFocus } from './menuFocus.js';
 import { axisLock, axisSpace, axisStretch, cycleAxisLock, gizmoMode } from './Gizmo.jsx';
 import { closeTransformMenu } from './transformMenu.js';
 import { acceptPicker, adjustPicker, cancelPicker, getPicker, randomPicker } from './ColorPicker.jsx';
 import { cameraBounds } from './CameraBounds.jsx';
+import { unleaned } from './HeadCamera.jsx';
+import { chosenPads } from './gamepads.js';
 import { grainHolds, moveGrains, nearestGrain, pourAnchor, pourCentre, pours, releaseGrains, takeGrains, takeWholePour } from './grains.js';
 
 // A gamepad, windowed (standard mapping; in XR the controllers are the gamepads, see Grab.jsx):
@@ -133,7 +135,7 @@ const inUse = (p) => p.buttons.some((b) => b.pressed) || p.axes.some((v) => Math
  * (its buttons held then aren't fresh presses).
  */
 function readPad() {
-  const pads = [...(navigator.getGamepads?.() ?? [])].filter((p) => p?.connected);
+  const pads = chosenPads();
   const used = pads.find((p) => p.index !== activeIndex && inUse(p));
   let switched = false;
   if (used) {
@@ -182,7 +184,7 @@ const colsIn = (panel) => (listId) => {
 
 /** Panel `panel`'s control `id` lit (null: none), in the windowed panel (both copies, in 3D: SBS). */
 function light(id, panel = 'tools') {
-  document.body.classList.toggle('menu-focus', padMenu.active); // (the rest of the screen dimmed: see styles.css)
+  document.body.classList.toggle('menu-focus', padMenu.active || cameraPanelOpen()); // (the rest of the screen dimmed: see styles.css)
   setMenuFocus('pad', padMenu.active); // (the simulation paused meanwhile: App.jsx)
   for (const el of document.querySelectorAll('[data-pad-focus]')) if (el.dataset.menuId !== id) delete el.dataset.padFocus;
   if (id == null) return;
@@ -394,8 +396,16 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     const gyro = takeGyro();
     if (gyroUse.on && enabled && controls && !padMenu.active && !getPicker() && (gyro.yaw || gyro.pitch)) {
       const k = gyroUse.sensitivity * THREE.MathUtils.DEG2RAD;
-      look(camera, controls, gyro.yaw * k, gyro.pitch * k); // (yaw +: turned left; pitch +: up)
-      controls.update();
+      unleaned(camera, () => {
+        look(camera, controls, gyro.yaw * k, gyro.pitch * k); // (yaw +: turned left; pitch +: up)
+        controls.update();
+      });
+    }
+    if (enabled && cameraPanelOpen()) {
+      // (the Camera Tracking panel reads the pad itself; what's held as it closes, its B, isn't pressed then)
+      letGo();
+      was.current = { ...readPad() };
+      return;
     }
     const pad = enabled ? readPad() : null;
     if (!pad) {
@@ -722,14 +732,16 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
           .addScaledVector(_forward, -pad.ls.y)
           .addScaledVector(_up, rise)
           .multiplyScalar(MOVE_SPEED * (pad.L3 ? SPRINT : 1) * dt);
-        camera.position.add(_move);
-        controls.target.add(_move);
-        // (not through the floor or an object: stopped, the point looked at with it, so the view doesn't turn)
-        const pushed = cameraBounds.keepOut?.(camera.position);
-        if (pushed) controls.target.add(pushed);
-        // looking round: the point looked at turned about where you stand
-        look(camera, controls, -pad.rs.x * LOOK_RATE * dt, -pad.rs.y * LOOK_RATE * dt);
-        controls.update();
+        unleaned(camera, () => {
+          camera.position.add(_move);
+          controls.target.add(_move);
+          // (not through the floor or an object: stopped, the point looked at with it, so the view doesn't turn)
+          const pushed = cameraBounds.keepOut?.(camera.position);
+          if (pushed) controls.target.add(pushed);
+          // looking round: the point looked at turned about where you stand
+          look(camera, controls, -pad.rs.x * LOOK_RATE * dt, -pad.rs.y * LOOK_RATE * dt);
+          controls.update();
+        });
       }
     }
     was.current = { A: pad.A, B: pad.B, X: pad.X, Y: pad.Y, LB: pad.LB, RB: pad.RB, R3: pad.R3, view: pad.view, start: pad.start, left: pad.left, right: pad.right };

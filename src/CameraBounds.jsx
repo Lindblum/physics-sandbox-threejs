@@ -4,6 +4,7 @@ import { useRapier } from '@react-three/rapier';
 import { queryable } from './worldQueries.js';
 import * as THREE from 'three';
 import { floor, overFloor } from './Physics.jsx';
+import { unleaned } from './HeadCamera.jsx';
 
 // The windowed camera (you) kept out of the floor and of solid objects: a ball round it, a little
 // bigger than what the near plane cuts, is pushed out of any collider it's in (the disc's, and the
@@ -20,7 +21,7 @@ const RADIUS = 0.06; // m: the ball round the camera
 const PASSES = 3; // pushed out of the nearest collider, again, up to this often (in a corner, two at once)
 const SWEEP_MAX = 1; // m: a move longer than this in one go is a jump (placed, not travelled), not followed
 
-/** `keepOut(position)`: moves `position` (world) out of the floor and the objects; returns how far it moved it (a Vector3, reused), or null with nothing to keep out of. */
+/** `keepOut(position, peek)`: moves `position` (world) out of the floor and the objects (`peek`: not where the camera goes on from, a head's lean: HeadCamera.jsx); returns how far it moved it (a Vector3, reused), or null with nothing to keep out of. */
 export const cameraBounds = { keepOut: null };
 
 const _point = new THREE.Vector3();
@@ -51,7 +52,7 @@ export function CameraBounds({ enabled, registry }) {
       return handles;
     };
     last.current = null;
-    cameraBounds.keepOut = (position) => {
+    cameraBounds.keepOut = (position, peek = false) => {
       _moved.set(0, 0, 0);
       const solid = solidColliders();
       // the way from where it was: stopped short of the first solid thing it would pass into
@@ -110,6 +111,7 @@ export function CameraBounds({ enabled, registry }) {
         position.addScaledVector(_push, by);
         _moved.addScaledVector(_push, by);
       }
+      if (peek) return _moved;
       // (which side of the floor it's on changes only round the disc's edge, where there's no floor to pass)
       if (!overFloor(position.x, position.z)) above.current = position.y >= floor.top;
       (last.current ??= new THREE.Vector3()).copy(position);
@@ -122,7 +124,7 @@ export function CameraBounds({ enabled, registry }) {
 
   // the rest (orbiting, panning): the camera alone moved, so it alone is kept out
   useFrame(() => {
-    if (enabled) cameraBounds.keepOut?.(camera.position);
+    if (enabled) unleaned(camera, () => cameraBounds.keepOut?.(camera.position));
   });
   return null;
 }
