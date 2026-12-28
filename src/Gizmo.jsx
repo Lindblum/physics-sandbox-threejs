@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { cameraPanelOpen } from './menuFocus.js';
 import { playTick } from './sound.js';
 import { flashLocked } from './Physics.jsx';
+import { alongLine, grabAxis } from './grabLine.js';
 import { moveGrains, pourAnchor, pourCentre, pours, releaseGrains, takeWholePour } from './grains.js';
 
 // The selected object's frame (Select picks one; see Scene.jsx): its own three
@@ -25,7 +26,8 @@ import { moveGrains, pourAnchor, pourCentre, pours, releaseGrains, takeWholePour
 // G, Grab: an arrowhead at each axis's end; dragged, the object moves along that axis.
 //
 // Limited to one axis (`axisLock`: the gamepad's R3, Tab or X / Y / Z on the keyboard, cycling all,
-// X, Y, Z), only that axis's cube and cone work, the others grey: stretched along it, turned about it.
+// X, Y, Z), only that axis's cube and cone work, the others grey: stretched along it, turned about it. In Grab the
+// object itself, dragged or moved by any input, keeps to that axis too (grabLine.js).
 //
 // It's part of the scene, not drawn over it: the cubes and cones lit as
 // anything is, hidden behind what's in front of them; the lines solid where
@@ -108,6 +110,12 @@ export const axisAllowed = (i) => axisLock.axis == null || axisLock.axis === i;
 /** The axis cube or cone `index` works on. */
 const axisOf = (index) => (index >= GRAB ? index - GRAB : index >= ROTATE ? RINGS[index - ROTATE].about : index);
 
+// Grab limited to an axis: the object moves along that one only, however it's moved (grabLine.js; the arrowheads keep to theirs)
+let framed = null; // the object selected, whose frame shows (AxisGizmo's, each frame)
+grabAxis.of = (id, by) => (gizmoMode.mode === 'grab' && id === framed && by !== GIZMO ? axisLock.axis : null);
+grabAxis.dir = axisDir;
+grabAxis.global = () => axisSpace.global;
+
 /** The frame's mode: 'scale', 'rotate', 'grab', or null (none: the frame hidden). */
 export const gizmoMode = { mode: null };
 /** The mode's name, as the top label shows it (and the axis the lock leaves: "Scale (X)"), or null with none. */
@@ -154,15 +162,6 @@ function reachAlong(entry, matrix, axis) {
       behind = Math.max(behind, -along);
     }
   return { ahead, behind };
-}
-
-/** Where along the line through `origin` in (unit) direction `dir` the ray comes nearest it, or null if they're parallel. */
-function alongLine(ray, origin, dir) {
-  const b = dir.dot(ray.direction);
-  const denom = 1 - b * b;
-  if (denom < 1e-4) return null;
-  _v.subVectors(origin, ray.origin);
-  return (b * ray.direction.dot(_v) - dir.dot(_v)) / denom;
 }
 
 /** Pour `id`'s points' furthest from `centre` along unit `axis`, each way, their radius included: { ahead, behind }. */
@@ -428,6 +427,7 @@ export function AxisGizmo({ selected, stretcher, viewScale }) {
   useFrame(() => {
     const g = group.current;
     stretcher.selected = selected;
+    framed = selected;
     stretcher.handles = handles.current;
     const entry = selected != null ? stretcher.registry.get(selected) : null;
     const body = entry?.body.current;

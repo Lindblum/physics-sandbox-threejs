@@ -5,7 +5,7 @@ import * as THREE from 'three';
 //   a colour map    lighter on the highs, darker in the lows, by pattern_contrast
 //   a normal map    the bumps, as deep as normal_strength (the material's normalScale)
 //   a roughness map polished highs, rougher lows, by roughness_variance
-//   a glow map      for emissive_pattern: the glow only in the hollows (lava's cracks)
+//   a glow map      for emissive_pattern: the glow only in the hollows (its cracks)
 // Maps are canvases, so the exported scene carries them too (see sceneFile.js).
 // Objects' UVs are in metres (see shapes.js), so a map repeats every texture_scale_m.
 
@@ -128,7 +128,7 @@ const PATTERNS = {
     const { f1 } = cells(u, v, 10, 21);
     return { h: 1 - f1 * f1 * 1.6 };
   },
-  // cracks between plates (ice, lava's crust)
+  // cracks between plates (ice)
   cracks: (u, v) => {
     const { f1, f2 } = cells(u, v, 6, 22);
     return { h: smooth(0, 0.08, f2 - f1) * (0.85 + 0.15 * fbm(u, v, [16, 16], 3, 23)) };

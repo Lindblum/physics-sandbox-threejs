@@ -17,6 +17,7 @@ import * as THREE from 'three';
 import { AIR_DENSITY, DISC_MATERIAL, STARTING_MATERIALS, isShell, materialById } from './materials.js';
 import { CUBE_SIZE, CYLINDER, SHAPES, SPHERE_RADIUS, metreUVs, shapeOf, transformedShape, uniformScale } from './shapes.js';
 import { pulseHand } from './grip.js';
+import { heldLine, onLine } from './grabLine.js';
 import { grainHolds, pourCentre, pourMass, pours } from './grains.js';
 import { materialMaps } from './textures.js';
 import { iconSvg, modelIcon } from './Icon.jsx';
@@ -65,6 +66,7 @@ export const overFloor = (x, z) => floor.on && x >= floor.minX && x <= floor.max
 const FLOOR_GRID = 0.1; // m between the lines drawn across its top
 const SPAWN_DROP = 0.1; // m: the first cubes start this far above the disc
 const SPAWN_REACH = DISC.half - 0.15; // m from the centre: where they may start
+const SPAWN_CLEAR = 0.3; // ...and no nearer it than this: where you start
 const SPAWN_APART = 0.17; // m between their centres at least
 const FALLEN_Y = -10; // m: below this an object has fallen off for good
 const FLOWN_Y = 30; // m: above this one has floated away for good
@@ -119,7 +121,7 @@ export function startingBodies() {
     const shape = shapes[Math.floor(Math.random() * shapes.length)];
     let p;
     for (let tries = 0; tries < 200; tries++) {
-      const r = SPAWN_REACH * Math.sqrt(Math.random());
+      const r = Math.sqrt(THREE.MathUtils.lerp(SPAWN_CLEAR ** 2, SPAWN_REACH ** 2, Math.random())); // (evenly over the ring)
       const a = Math.random() * Math.PI * 2;
       p = [r * Math.cos(a), shape.radius + SPAWN_DROP, r * Math.sin(a)];
       if (placed.every((q) => Math.hypot(q[0] - p[0], q[2] - p[2]) >= SPAWN_APART)) break;
@@ -391,11 +393,19 @@ export class Holds {
     return true;
   }
 
-  /** Puts held object `id` at `position`, turned to `quaternion` (by its holder only). */
+  /** The line held object `id` is kept to (Grab limited to one axis: grabLine.js), or null. */
+  lineOf(id) {
+    const h = this.map.get(id);
+    return h ? heldLine(h, id, h.quaternion) : null;
+  }
+
+  /** Puts held object `id` at `position` (or as near as its axis lets it, see lineOf), turned to `quaternion` (by its holder only). */
   move(id, by, position, quaternion) {
     const h = this.map.get(id);
     if (!h || h.by !== by) return;
-    h.position.copy(position);
+    const line = this.lineOf(id);
+    if (line) onLine(line, position, h.position);
+    else h.position.copy(position);
     if (quaternion) h.quaternion.copy(quaternion);
   }
 
@@ -669,7 +679,7 @@ export function SandboxBodies({ bodies, setBodies, registry, holds, handlers }) 
     for (const id of fallen) registry.delete(id); // (not again next frame, before React catches up)
     setBodies((list) => list.flatMap((b) => (!fallen.has(b.id) ? [b] : b.start && floor.on ? [respawned(b)] : []))); // (no platform: nothing to come back onto)
   });
-  // (the grains of a liquid or sand are Fluids.jsx's)
+  // (the grains of a liquid or gravel are Fluids.jsx's)
   return bodies.map((def) => !def.fluid && <SandboxBody key={def.id} def={def} registry={registry} handlers={handlers} />);
 }
 
@@ -924,7 +934,8 @@ export function GlowLights({ registry }) {
 // (as a change of speed, m/s) from the step before; a resting object's
 // steady push against the floor doesn't
 const IMPACT_DV = 0.12;
-const IMPACT_DV_TOUCHING = 0.5; // ...or this much, for a pair touching already (jostling, settling: not a blow)
+const IMPACT_DV_TOUCHING = 0.25; // ...or this much, for a pair touching already (jostling, settling: not a blow; one tipping over is)
+const IMPACT_DV_SOFT = 0.5; // ...or this, if how fast they met isn't known either (a soft body's)
 const TOUCHING_S = 0.1; // s: a pair seen touching this recently is touching still
 const IMPACT_GAP = 0.12; // s: the soonest a pair strikes again (rattling: one knock, not a buzz)
 // ...and only as hard as they met: their speed toward each other where they touch, the step before,
@@ -995,7 +1006,7 @@ const BOND_STICKY_M = 0.05;
 const BOND_BREAK_RAD = 0.35; // ...and turned this far, and this much more
 const BOND_STICKY_RAD = 0.6;
 const REBOND_S = 0.6; // s before a pair pulled apart can stick again
-const MAX_GRAIN_BONDS = 80; // grains (sand, droplets, cloth and soft bodies' points) one sticky object holds at most
+const MAX_GRAIN_BONDS = 80; // grains (gravel, droplets, cloth and soft bodies' points) one sticky object holds at most
 
 /** How far a bond with stickiness `sticky` (0 to 1) holds: { m, rad }. */
 /**
@@ -1037,7 +1048,7 @@ function localPoint(body, p) {
  * and buzzing the controller holding either, as hard as it struck; while they
  * touch, sliding hisses (and buzzes softly, held) and a ball rolling rumbles.
  * Something sticky (glue) bonds to what it touches, the disc too, and the
- * grains of sand and liquids and the points of cloth and soft bodies, with a
+ * grains of gravel and liquids and the points of cloth and soft bodies, with a
  * fixed joint, until pulled far enough out of place (by a hand, say: the
  * stickier, the further), when it lets go.
  * Something plastic (clay) is squashed where it strikes things, and stays so
@@ -1065,7 +1076,7 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
    * if they were touching already: a jostle, not a blow).
    */
   const strikes = (pair, a, b, dv, mass, touching, blow, now, approach) => {
-    if (dv - pair.dv <= (touching ? IMPACT_DV_TOUCHING : IMPACT_DV) || now - pair.struck <= IMPACT_GAP) return;
+    if (dv - pair.dv <= (!touching ? IMPACT_DV : approach === undefined ? IMPACT_DV_SOFT : IMPACT_DV_TOUCHING) || now - pair.struck <= IMPACT_GAP) return;
     const bounce = (a.material.restitution + b.material.restitution) / 2;
     // how hard: how fast they met (`approach`), or, not known (a soft body's), what the push says
     const speed = approach ?? dv / (1 + bounce);
@@ -1155,7 +1166,9 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
         const c = discBody.collider(i);
         byHandle.set(c.handle, { key: 0, collider: c, body: null, material: DISC_MATERIAL, size: DISC_SIZE });
       }
-    const done = new Set(); // (a pair touching at several colliders counts once a step)
+    // each pair touching, all its contacts together: a shape of several pieces (a helix, the disc's wedges) lands on
+    // several at once, sharing the blow, any one of which may have too little of it to sound
+    const met = new Map(); // pair key -> { a, b, impulse (all of it), hit: the contact struck hardest }
     // bonds to make, made once the contacts have been read: making a joint inside contactPairsWith's
     // callbacks changes the world while Rapier is reading it ("recursive use of an object")
     const toBond = [];
@@ -1164,7 +1177,7 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
       pairsWith(world, a.collider, (otherCollider) => {
         const b = byHandle.get(otherCollider.handle);
         if (!b) {
-          // a grain (sand, a droplet, a point of cloth or a soft body): something sticky picks it up
+          // a grain (gravel, a droplet, a point of cloth or a soft body): something sticky picks it up
           const grain = otherCollider.parent();
           const key = `${a.key}:g${otherCollider.handle}`;
           if (!a.material.sticky || !grain?.isDynamic() || bonds.has(key) || (grainBonds.get(a.key) ?? 0) >= MAX_GRAIN_BONDS) return;
@@ -1184,19 +1197,10 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
         pairOf(world, a.collider, b.collider, (manifold) => {
           let impulse = 0;
           for (let i = 0; i < manifold.numContacts(); i++) impulse += manifold.contactImpulse(i);
-          if (done.has(key) && impulse <= 0) return;
-          const pair = pairs.get(key) ?? { dv: 0, struck: 0 };
-          pairs.set(key, pair);
-          const touching = now - (pair.seen ?? -Infinity) < TOUCHING_S;
-          if (impulse <= 0) {
-            // (near, not pushing: Rapier reports a pair a step or so before they meet. Not touching yet,
-            // or the blow when they do would be taken for a jostle, and too soft a one to sound)
-            pair.dv = 0;
-            return;
-          }
-          pair.seen = now;
-          if (done.has(key)) return;
-          done.add(key);
+          const m = met.get(key) ?? { a, b, impulse: 0, hit: null };
+          met.set(key, m);
+          if (impulse <= 0) return; // (near, not pushing)
+          m.impulse += impulse;
           // where they touch: the middle of the contact points
           const points = manifold.numSolverContacts();
           if (points) {
@@ -1208,50 +1212,70 @@ export function ContactSounds({ registry, disc, holds, onDeform }) {
               _a.z += p.z / points;
             }
           } else _a.copy(a.body.translation());
-          // a body held (kinematic) or the disc pushes as if it had no end of mass
-          const ma = a.body.isDynamic() ? a.body.mass() : Infinity;
-          const mb = b.body?.isDynamic() ? b.body.mass() : Infinity;
-          if (ma === Infinity && mb === Infinity) return;
-          const mass = 1 / (1 / ma + 1 / mb);
-          const dv = impulse / mass;
-          // (glued together, they don't strike each other)
-          // touching: both settle when slow (see SETTLE_SPEED)
-          a.entry.touchedAt = now;
-          if (b.entry) b.entry.touchedAt = now;
-          // how fast they met, along the contact's normal, the step before
+          // how fast they met, along the contact's normal, the step before: the fastest of its points (one tipping
+          // over lands on its far edge)
           const blow = manifold.normal();
-          _rel.subVectors(preVelocity(a.body, _a, _va), preVelocity(b.body, _a, _vb));
-          const approach = Math.abs(_rel.dot(_n.set(blow.x, blow.y, blow.z)));
-          if (!(touching && bonds.has(key))) strikes(pair, a, b, dv, mass, touching, blow, now, approach);
-          pair.dv = dv;
-          // something sticky touching: they bond where they touch
-          if ((a.material.sticky || b.material.sticky) && !bonds.has(key) && now - (pair.unbonded ?? -Infinity) > REBOND_S) {
-            const b2 = b.body ?? disc.current.parent();
-            if (b2) {
-              bonds.set(key, null); // (taken: made below)
-              toBond.push([key, a.body, b2, _a.clone(), Math.max(a.material.sticky, b.material.sticky), [a.key, b.key].filter(Boolean)]);
-            }
-          }
-          // sliding: how fast the surfaces pass each other where they touch
-          const n = manifold.normal();
-          _n.set(n.x, n.y, n.z);
-          _rel.subVectors(pointVelocity(a.body, _a, _va), pointVelocity(b.body, _a, _vb));
-          const slide = _rel.addScaledVector(_n, -_rel.dot(_n)).length();
-          const spin = (body, shape) => (shape === 'sphere' && body ? _w.copy(body.angvel()).length() * SPHERE_RADIUS : 0);
-          const roll = Math.max(spin(a.body, a.shape), spin(b.body, b.shape));
-          scrape(key, a.material, b.material, slide, roll, impulse / dt, _a);
-          // held and sliding on something: a soft buzz, stronger the faster
-          if (slide > 0.05)
-            for (const side of [a, b])
-              if (side.body)
-                for (const hand of holds.handsOf(side.key))
-                  if (now >= (slideBuzz.current[hand] ?? 0)) {
-                    pulseHand(hand, Math.min(0.35, 0.08 + slide * 0.15), 40);
-                    slideBuzz.current[hand] = now + SLIDE_BUZZ_EVERY;
-                  }
+          _n.set(blow.x, blow.y, blow.z);
+          const meeting = (p) => Math.abs(_rel.subVectors(preVelocity(a.body, p, _va), preVelocity(b.body, p, _vb)).dot(_n));
+          let approach = points ? 0 : meeting(_a);
+          for (let i = 0; i < points; i++) approach = Math.max(approach, meeting(manifold.solverContactPoint(i)));
+          const force = impulse * approach;
+          if (!m.hit || force > m.hit.force) m.hit = { force, approach, blow, at: _a.clone() };
         });
       });
     }
+    // (each caught on its own: one going wrong doesn't silence the others)
+    const judge = safely((key, { a, b, impulse, hit }) => {
+      const pair = pairs.get(key) ?? { dv: 0, struck: 0 };
+      pairs.set(key, pair);
+      if (!hit) {
+        // (near, not pushing: Rapier reports a pair a step or so before they meet. Not touching yet,
+        // or the blow when they do would be taken for a jostle, and too soft a one to sound)
+        pair.dv = 0;
+        return;
+      }
+      const touching = now - (pair.seen ?? -Infinity) < TOUCHING_S;
+      pair.seen = now;
+      const { approach, blow } = hit;
+      _a.copy(hit.at);
+      // a body held (kinematic) or the disc pushes as if it had no end of mass
+      const ma = a.body.isDynamic() ? a.body.mass() : Infinity;
+      const mb = b.body?.isDynamic() ? b.body.mass() : Infinity;
+      if (ma === Infinity && mb === Infinity) return;
+      const mass = 1 / (1 / ma + 1 / mb);
+      const dv = impulse / mass;
+      // (glued together, they don't strike each other)
+      // touching: both settle when slow (see SETTLE_SPEED)
+      a.entry.touchedAt = now;
+      if (b.entry) b.entry.touchedAt = now;
+      if (!(touching && bonds.has(key))) strikes(pair, a, b, dv, mass, touching, blow, now, approach);
+      pair.dv = dv;
+      // something sticky touching: they bond where they touch
+      if ((a.material.sticky || b.material.sticky) && !bonds.has(key) && now - (pair.unbonded ?? -Infinity) > REBOND_S) {
+        const b2 = b.body ?? disc.current.parent();
+        if (b2) {
+          bonds.set(key, null); // (taken: made below)
+          toBond.push([key, a.body, b2, _a.clone(), Math.max(a.material.sticky, b.material.sticky), [a.key, b.key].filter(Boolean)]);
+        }
+      }
+      // sliding: how fast the surfaces pass each other where they touch
+      _n.set(blow.x, blow.y, blow.z);
+      _rel.subVectors(pointVelocity(a.body, _a, _va), pointVelocity(b.body, _a, _vb));
+      const slide = _rel.addScaledVector(_n, -_rel.dot(_n)).length();
+      const spin = (body, shape) => (shape === 'sphere' && body ? _w.copy(body.angvel()).length() * SPHERE_RADIUS : 0);
+      const roll = Math.max(spin(a.body, a.shape), spin(b.body, b.shape));
+      scrape(key, a.material, b.material, slide, roll, impulse / dt, _a);
+      // held and sliding on something: a soft buzz, stronger the faster
+      if (slide > 0.05)
+        for (const side of [a, b])
+          if (side.body)
+            for (const hand of holds.handsOf(side.key))
+              if (now >= (slideBuzz.current[hand] ?? 0)) {
+                pulseHand(hand, Math.min(0.35, 0.08 + slide * 0.15), 40);
+                slideBuzz.current[hand] = now + SLIDE_BUZZ_EVERY;
+              }
+    });
+    for (const [key, m] of met) judge(key, m);
     for (const args of toBond) {
       bonds.delete(args[0]);
       bond(...args);

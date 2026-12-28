@@ -1,7 +1,7 @@
 // Edit → Model → Import: 3D files brought in from the user's disk. Each is kept
 // in the browser's cache (IndexedDB, so it's still there next visit) and made a
 // shape like the built-in ones (shapes.js): its meshes merged, centred, sized
-// 15 cm across its farthest points (as the polyhedra), its collider their
+// stood with its Z axis up (Z_UP, below), 15 cm across its farthest points (as the polyhedra), its collider their
 // convex hull. Removed (the X on its choice), it leaves the list and the cache;
 // objects already made of it stay until the page is reloaded.
 
@@ -16,6 +16,10 @@ import { SILHOUETTE_VERSION, silhouetteIcon } from './silhouette.js';
 
 /** The file types Import takes (the file picker's `accept`). */
 export const IMPORT_ACCEPT = '.glb,.gltf,.obj,.stl,.ply,.fbx';
+
+// The files whose Z axis is stood up along the scene's vertical (their front, -Y, then faces +Z). The others say which
+// way is up themselves, and their loaders have it upright already: glTF is always Y up (Blender's Z, exported), FBX notes it.
+const Z_UP = ['stl', 'obj', 'ply'];
 
 const DB = 'physics-sandbox';
 const STORE = 'imports';
@@ -90,13 +94,14 @@ async function parse(bytes, ext) {
  */
 async function build(record) {
   const geometry = await parse(record.bytes, record.ext);
+  if (Z_UP.includes(record.ext)) geometry.rotateX(-Math.PI / 2);
   const label = labelOf(record.name);
   const shape = importedShape(record.id, label, geometry);
   const kept = record.icon?.version === SILHOUETTE_VERSION ? record.icon.svg : undefined;
   let svg = kept;
   if (svg === undefined)
     try {
-      svg = silhouetteIcon(shape.geometry);
+      svg = silhouetteIcon(shape.geometry, true);
     } catch (e) {
       console.warn(`[physics-sandbox] could not draw ${record.name}'s icon`, e);
       svg = null;

@@ -251,7 +251,7 @@ const material = drawn('M12 4.16 18.79 8.08 18.79 15.92 12 19.84 5.21 15.92 5.21
   '</svg>',
   '<circle cx="15.3" cy="14.48" r="0.72" fill="currentColor"/><circle cx="7.87" cy="13.24" r="0.72" fill="currentColor"/></svg>',
 );
-// Grains: a heap of sand, a few grains still falling onto it
+// Grains: a heap of gravel, a few grains still falling onto it
 const grains = drawn('M2.75 19.75c2.5-4.5 5.5-7 9.25-7s6.75 2.5 9.25 7ZM12 4.5v.01M9 8v.01M15 7v.01');
 // Particles: a scatter of grains, bigger low down
 const particle = `<svg width="1.25em" height="1.25em" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g fill="currentColor"><circle cx="6.5" cy="17" r="2"/><circle cx="12.5" cy="18.5" r="2"/><circle cx="18" cy="16" r="2"/><circle cx="9.5" cy="12" r="1.5"/><circle cx="15.5" cy="10.5" r="1.5"/><circle cx="7" cy="6.5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="18" cy="5.5" r="1"/></g></svg>`;
@@ -408,6 +408,7 @@ const ICONS = {
   controllerGuideOn,
   controllerGuideOff,
   gyroOn: gyro,
+  warning: drawn('M12 4 20.75 19.25H3.25ZM12 9.75v4.25M12 16.6v.01'), // the load's heavy already: at a costly material's right end
   load: recolour(gauge), // the Performance panel (LI gauge-1)
   grab: recolour(arrowsAll), // Transform → Grab (LI arrow-all-direction)
   scale: recolour(expandSquare), // Transform → Scale (LI expand-square-4)

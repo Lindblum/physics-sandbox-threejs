@@ -90,7 +90,7 @@ const triple = (v) => [v.x, v.y, v.z];
 /**
  * The objects as they are now: `bodies` (see Physics.jsx), each with where
  * its Rapier body is (from `registry`) and how it's moving; a pour (liquid,
- * sand, cloth, soft body) with each of its grains where it is.
+ * gravel, cloth, soft body) with each of its grains where it is.
  */
 export function captureScene(bodies, registry) {
   return bodies.map((def) => {

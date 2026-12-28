@@ -38,12 +38,10 @@ export const TOOLS = [
 /** A tool taken up by name, not from the dropdown: "tool=<value>" (Ctrl+V's Paste, the Object menu's Select). */
 export const TOOL_PREFIX = 'tool=';
 /** The Tool dropdown's choices: the tools but the hidden ones, and the one in hand. */
-/** Why tool `value` can't be taken up now, or null (Paste: nothing copied; a non-rigid one held back while the load's heavy). */
+/** Why tool `value` can't be taken up now, or null (Paste: nothing copied). */
 export function toolRefused(state, value) {
   if (value !== 'paste') return null;
-  if (!state.clip) return 'Copy an object first';
-  const held = state.clip.material !== 'random' && (state.throttled ?? []).includes(materialKind(materialById(state.clip.material)));
-  return held ? BUSY : null;
+  return state.clip ? null : 'Copy an object first';
 }
 
 /** The Color tool's colour to begin with. */
@@ -100,7 +98,7 @@ export const MATERIAL_LISTS = [
   { id: 'materialCloth', name: 'Cloth', icon: 'cloth', has: (m) => materialKind(m) === 'cloth' },
   { id: 'materialGrains', name: 'Grains', icon: 'grains', has: (m) => materialKind(m) === 'grains' },
 ];
-// (shown simplest first; matched with the gases and liquids first, so lava and air aren't Rigid)
+// (shown simplest first; matched with the gases and liquids first, so air isn't Rigid)
 const MATERIAL_ORDER = ['materialRigid', 'materialJiggle', 'materialSoft', 'materialCloth', 'materialGrains', 'materialLiquids', 'materialGases'];
 MATERIAL_LISTS.sort((a, b) => MATERIAL_ORDER.indexOf(a.id) - MATERIAL_ORDER.indexOf(b.id));
 const MATERIAL_MATCH = MATERIAL_ORDER.slice().sort((a, b) => (b === 'materialGases') - (a === 'materialGases') || (b === 'materialLiquids') - (a === 'materialLiquids'));
@@ -126,7 +124,7 @@ const ALLOW_TITLES = {
   jiggle: 'Flubber and Glue: solids that wobble when struck. Off: none made, those on the disc taken away',
   fluid: 'Water, Oil, Honey and Mercury: liquids of many droplets. Off: none poured, those on the disc taken away',
   cloth: 'Fabric: a sheet of many linked points. Off: none made, those on the disc taken away',
-  grains: 'Sand: hundreds of small grains that pour and heap. Off: none poured, those on the disc taken away',
+  grains: 'Gravel: hundreds of small stones that pour and heap. Off: none poured, those on the disc taken away',
   particle: "Smoke, Steam, Haze, Heavy Fog, Dander, Fire and Plasma: streams of drifting sprites (cheaper: they don't collide). Off: none made, those on the disc taken away",
 };
 
@@ -170,15 +168,15 @@ export function viewPanel(inXR) {
  * (`remove`) to take it away), each reading "Name: Model" while the model chosen is one of its.
  * A choice's `remove`: { id, title }, a button at its right end.
  */
-/** The non-rigid kinds (materials.js materialKind) held back while perf.js says the page is heavy. Jiggle is a rigid body that wobbles, cheap: not held back. */
+/** The non-rigid kinds (materials.js materialKind) warned of while perf.js says the page is heavy (they can be chosen all the same). Jiggle is a rigid body that wobbles, cheap: not warned of. */
 export const THROTTLED_KINDS = ['soft', 'fluid', 'cloth', 'grains', 'particle'];
-const BUSY = 'Held back while the load is heavy (see the Performance panel): fewer liquids, sand, cloth, soft bodies or gases, or lower detail, frees it';
+const BUSY = 'The load is heavy already (see the Performance panel), and this may slow it further: fewer liquids, gravel, cloth, soft bodies or gases, or lower detail, lightens it';
 
 /**
  * Edit → Material's contents, for the Edit panel (`prefix` '') or the Object menu (its own ids, so its
  * picks apply to the object): Random, then a dropdown for each kind, simplest first (the one holding
- * `current`: "Kind: Material"). The kinds switched off in Physics can't be chosen; nor, while the load's
- * heavy, the non-rigid ones (reddish, `warn`).
+ * `current`: "Kind: Material"). The kinds switched off in Physics can't be chosen; while the load's
+ * heavy, the non-rigid ones have a warning icon at the right end (`warn`).
  */
 export function materialList(state, current, prefix = '') {
   const material = MATERIAL_CHOICES.find((m) => m.value === current) ?? MATERIAL_CHOICES[0];
@@ -186,7 +184,7 @@ export function materialList(state, current, prefix = '') {
   const materialChoice = ({ material: m, ...choice }) => {
     if (!m) return choice;
     if (!isAllowed(m, state.allowed)) return { ...choice, disabled: true, title: `Scene → ${ALLOW.find((a) => a.kind === materialKind(m)).label} is off` };
-    if (throttled.includes(materialKind(m))) return { ...choice, disabled: true, warn: true, title: BUSY };
+    if (throttled.includes(materialKind(m))) return { ...choice, warn: true, title: BUSY };
     return choice;
   };
   return [
@@ -194,7 +192,7 @@ export function materialList(state, current, prefix = '') {
     ...MATERIAL_LISTS.map(({ id, name, icon }) => {
       const choices = MATERIAL_CHOICES.filter((c) => c.material && materialListOf(c.material) === id).map(materialChoice);
       const mine = choices.some((c) => c.value === material.value);
-      // (every one held back, or the one chosen: the kind's button reddish too)
+      // (every one warned of, or the one chosen: the kind's button has the icon too)
       const warn = choices.some((c) => c.warn) && (choices.every((c) => c.warn || c.disabled) || (mine && choices.find((c) => c.value === material.value)?.warn));
       return { id: `${prefix}${id}`, label: mine ? `${name}: ${material.label}` : name, icon, ...(warn && { warn: true, title: BUSY }), dropdown: dropdown(state, `${prefix}${id}`, choices, material.value) };
     }),
@@ -332,11 +330,11 @@ export const PICK_PREFIX = 'pick:';
 
 /** Scene → Physics Rate: simulation steps a second (more: steadier stacks and cloth, faster things caught, slower). */
 export const PHYSICS_RATE = Object.freeze({ min: 30, max: 240, step: 30, default: 60 });
-/** Scene → Grain Detail: how many grains a pour of liquid or sand has, a multiplier (for those made from now on). */
+/** Scene → Grain Detail: how many grains a pour of liquid or gravel has, a multiplier (for those made from now on). */
 export const GRAIN_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
 /** Scene → Cloth Detail: how fine a cloth's mesh is, a multiplier (for those made from now on). */
 export const CLOTH_DETAIL = Object.freeze({ min: 0.25, max: 2, step: 0.25, default: 1 });
-/** Display → Liquid Surface Detail: the metaballs' grid, cells a side. */
+/** Display → Liquid Surface Detail: how fine the metaballs' grid is (see liquidSurface.js). */
 export const LIQUID_DETAIL = Object.freeze({ min: 24, max: 80, step: 8, default: 56 });
 
 /** Accessibility → Volume: the sounds, 0 (off) to 100% (as grid-game-threejs's Sounds). */
@@ -410,7 +408,7 @@ function dropdown(state, id, choices, current) {
 export function transformPanel(state, body) {
   const gravity = body.gravity !== false;
   const movable = body.movable !== false;
-  const solid = !materialById(body.material)?.simulation; // (a liquid, sand, cloth or soft body can't be locked)
+  const solid = !materialById(body.material)?.simulation; // (a liquid, gravel, cloth or soft body can't be locked)
   const locked = movable ? {} : { disabled: true, title: 'Movable is off: it is locked where it is' };
   const material = MATERIAL_CHOICES.find((m) => m.value === body.material) ?? MATERIAL_CHOICES[0];
   const colorTitle = state.inXR ? 'Leave XR to choose a colour' : 'Its colour, from the colour picker';
@@ -428,7 +426,7 @@ export function transformPanel(state, body) {
     ],
     items: [
       ...undoRedo(state),
-      { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G)', ...locked },
+      { id: TRANSFORM.grab, label: 'Grab', icon: 'grab', title: 'Arrowheads on its axes: drag one to move it along that axis (G). Limited to one axis (X, Y, Z or Tab), it only moves along that, however it\'s moved', ...locked },
       { id: TRANSFORM.scale, label: 'Scale', icon: 'scale', title: 'Cubes on its axes: drag one to stretch it along that axis (S)' },
       { id: TRANSFORM.rotate, label: 'Rotate', icon: 'rotate', title: 'Arcs about its axes: drag an arrowhead to turn it about that axis (R)', ...locked },
       { id: TRANSFORM.color, label: 'Color', icon: 'palette', color: { value: body.color ?? materialById(body.material)?.look.color ?? '#ffffff' }, disabled: state.inXR, title: colorTitle },
@@ -465,13 +463,13 @@ export function transformPanel(state, body) {
         ...(state.attached ? { title: 'Undo its attachments: it and every object it is attached to come apart' } : { disabled: true, title: 'Not attached to anything' }),
       },
       { id: TRANSFORM.copy, label: 'Copy/Paste', icon: 'copy', title: 'Copy it, and take up Paste to put copies down' },
-      { id: TRANSFORM.delete, label: 'Delete', icon: 'delete', title: 'Take it out of the scene' },
+      { id: TRANSFORM.delete, label: 'Delete', icon: 'delete', title: 'Take it out of the scene (Del)' },
     ],
   };
 }
 
 /**
- * The controls a panel's focus steps through, top to bottom: { id, parent, slider?, cell? }. `cell` { grid, row, col, x? }:
+ * The controls a panel's focus steps through, top to bottom: { id, parent, slider?, open?, cell? } (`open`: a group or dropdown, open). `cell` { grid, row, col, x? }:
  * where it sits in a grid (a dropdown's choices; a `flow` panel's buttons, as many columns as its width fits), for
  * gridStep. `colsOf(listId)`: how many columns list `listId` (FLOW_ROOT: the panel's own; a group's or a dropdown's
  * id: its buttons or choices) is drawn in now, or null (as drawn by default: one, a dropdown's choices two).
@@ -500,8 +498,8 @@ export function focusables(panel, colsOf = () => null) {
       // (elsewhere only halves: two side by side step left / right, and up / down keep to their side; the rest keep
       // left / right for their sliders)
       const cell = panel.flow || item.half ? { grid: `${panel.id}:list:${listId}`, row, col, ...(second && { x: true }) } : null;
-      if (!item.disabled) out.push({ id: item.id, parent, slider: item.slider, ...(cell && { cell }) });
       const open = item.dropdown?.open || item.group?.open;
+      if (!item.disabled) out.push({ id: item.id, parent, slider: item.slider, ...(open && { open }), ...(cell && { cell }) });
       if (!pairing) next();
       if (item.dropdown?.open) {
         const choiceCols = Math.max(2, colsOf(item.id) ?? 2);
@@ -774,7 +772,7 @@ function settingsById(state, env) {
       label: `Volume: ${state.volume > 0 ? percent(state.volume) : 'Off'}`,
       icon: state.volume > 0 ? 'soundOn' : 'soundOff',
       slider: { ...VOLUME, value: state.volume },
-      title: 'Objects striking and sliding on each other, sounding like what they are made of (M: mute)',
+      title: 'Objects striking and sliding on each other, sounding like what they are made of',
     },
     {
       id: 'vibration',
@@ -795,7 +793,7 @@ function settingsById(state, env) {
       label: `Grain Detail: ${percent(state.grainDetail)}`,
       icon: 'liquidOff',
       slider: { ...GRAIN_DETAIL, value: state.grainDetail },
-      title: 'How many grains a pour of liquid or sand is made of (finer and slower above 100%), for those made from now on',
+      title: 'How many grains a pour of liquid or gravel is made of (finer and slower above 100%), for those made from now on',
     },
     {
       id: 'clothDetail',
@@ -847,7 +845,7 @@ function settingsById(state, env) {
       half: true,
       label: `Glow Lights: ${state.glowLights ? 'On' : 'Off'}`,
       icon: state.glowLights ? 'glowOn' : 'glowOff',
-      title: 'Glowing things (lava, fire, kryptonite...) light what is around them. Off: they still glow (faster)',
+      title: 'Glowing things (fire, plasma, kryptonite...) light what is around them. Off: they still glow (faster)',
     },
     {
       id: 'surfaceDetail',
@@ -867,7 +865,7 @@ function settingsById(state, env) {
       label: `Liquid Surface Detail: ${state.liquidDetail}`,
       icon: 'liquidOn',
       slider: { ...LIQUID_DETAIL, value: state.liquidDetail },
-      title: "How fine a liquid's smooth surface is: its grid's cells a side (fewer: faster)",
+      title: "How fine a liquid's smooth surface is (lower: faster)",
     },
     {
       id: 'particles',

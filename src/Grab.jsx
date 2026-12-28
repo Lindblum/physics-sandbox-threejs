@@ -23,7 +23,7 @@ import { createTouchBallMaterial } from './touchBall.js';
 // its grip is held, nor on something held); a held object striking or sliding
 // on another buzzes the hand holding it (see ContactSounds).
 //
-// Liquids, sand and cloth (made of grains, see grains.js) are taken the same
+// Liquids, gravel and cloth (made of grains, see grains.js) are taken the same
 // way, a handful (or a patch of cloth) round where the probe touches or the
 // ray points, and thrown when let go.
 //
@@ -535,7 +535,7 @@ export function useControllerGrips({
         takeBody(hand, c, touched);
         return;
       }
-      // the probe in a liquid, sand or cloth: a handful of it
+      // the probe in a liquid, gravel or cloth: a handful of it
       const grainy = grainsTouched(c);
       if (grainy) {
         takeGrainsAt(hand, c, grainy.id, grainy.point);
@@ -973,7 +973,7 @@ export function useControllerGrips({
       }
       let touched = bodyTouched(c);
       if (touched != null && holds.isHeld(touched)) touched = null; // (nor on something held)
-      if (touched == null) touched = grainsTouched(c)?.id ?? null; // (a liquid, sand or cloth too)
+      if (touched == null) touched = grainsTouched(c)?.id ?? null; // (a liquid, gravel or cloth too)
       if (touched != null && touched !== touching.current[hand]) {
         buzz(hand, PULSE.touch);
         nextBuzz.current[hand] = now + BUZZ_EVERY;

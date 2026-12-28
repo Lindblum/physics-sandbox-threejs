@@ -11,7 +11,7 @@
 // scene opened again carries on moving; a resized one also its
 // sandbox_transform (3×3, column-major, on its shape's own space; its mesh
 // comes resized). Scaling an object in Blender resizes it here too. A liquid
-// or sand (grains: see Fluids.jsx) is one mesh of its droplets or grains,
+// or gravel (grains: see Fluids.jsx) is one mesh of its droplets or grains,
 // with sandbox_fluid, sandbox_grains (each one's x, y, z, world) and
 // sandbox_grain_radius, and opens as they were. Opening reads those back, from any
 // .glb that has them (one saved here, or from Blender with them kept).

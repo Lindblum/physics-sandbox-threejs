@@ -1,5 +1,6 @@
-// An imported model's own icon: its outline as seen along its thinnest axis (Y, the top view, when
-// that's as thin as any), in the icons' style (24 px, 1.5 px strokes, as shapes.js's). Its
+// An imported model's own icon: its outline standing up, as seen from the front or the side (whichever's
+// broader), or from above if it lies flat; a shape's pressed from a soft body (shapes.js), along its
+// thinnest axis (Y, the top view, when that's as thin as any). In the icons' style (24 px, 1.5 px strokes, as shapes.js's). Its
 // triangles are filled into a small grid, the grid's edges traced (marching squares) into loops,
 // the loops smoothed and thinned out, the specks dropped. The holes through it (a ring's) are
 // drawn too. imports.js keeps the result with the model, so it's made once.
@@ -10,10 +11,12 @@ const MAX_LOOPS = 8; // the biggest loops kept
 const MIN_AREA = 0.6; // px²: smaller loops are specks, dropped
 const TOLERANCE = 0.3; // px: how far the drawn line may stray from the traced one
 
-export const SILHOUETTE_VERSION = 1; // (a cached icon of another version is made again)
+const FLAT = 0.4; // a model no taller than this, of its narrower side, lies flat
 
-/** The SVG of a triangle soup's outline (`geometry`: positions, non-indexed), or null if it has none. */
-export function silhouetteIcon(geometry) {
+export const SILHOUETTE_VERSION = 2; // (a cached icon of another version is made again)
+
+/** The SVG of a triangle soup's outline (`geometry`: positions, non-indexed), or null if it has none. `upright`: seen standing up (Y up), unless it's flat. */
+export function silhouetteIcon(geometry, upright = false) {
   const pos = geometry.getAttribute('position');
   if (!pos?.count) return null;
   geometry.computeBoundingBox();
@@ -21,7 +24,9 @@ export function silhouetteIcon(geometry) {
   const span = [box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z];
   // seen along the thinnest axis, Y unless another's thinner by a margin; screen right / down from it
   let axis = 1;
-  if (span[0] < span[1] * 0.9 && span[0] <= span[2]) axis = 0;
+  if (upright) {
+    if (span[1] > FLAT * Math.min(span[0], span[2])) axis = span[0] < span[2] * 0.9 ? 0 : 2;
+  } else if (span[0] < span[1] * 0.9 && span[0] <= span[2]) axis = 0;
   else if (span[2] < span[1] * 0.9 && span[2] < span[0]) axis = 2;
   // (Y: from above, x right and z down; X: from +x, -z right and y up; Z: from the front, x right and y up)
   const project = [

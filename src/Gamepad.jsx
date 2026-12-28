@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { attach, attachTarget, attachingId, stopAttach } from './Attach.jsx';
 import { PERFORMANCE_TOGGLE } from './perf.js';
 import { MENU_TOGGLE, TOOLS_TOGGLE, TOOL_PREFIX, focusables, gridStep, slideEndId, slideId } from './menu.js';
-import { playTick } from './sound.js';
+import { placeIn, trailOf } from './keepPlace.js';
+import { playTick, wakeSound } from './sound.js';
 import { flashLocked } from './Physics.jsx';
 import { takeGyro } from './gyro.js';
 import { cameraPanelOpen, setMenuFocus } from './menuFocus.js';
@@ -152,6 +153,7 @@ function readPad() {
   const pressed = (i) => Boolean(pad.buttons[i]?.pressed);
   return {
     switched,
+    anyButton: pad.buttons.some((b) => b.pressed),
     ls: { x: shaped(pad.axes[0] ?? 0), y: shaped(pad.axes[1] ?? 0) },
     rs: { x: shaped(pad.axes[2] ?? 0), y: shaped(pad.axes[3] ?? 0) },
     lt: value(BUTTON.LT) > TRIGGER_DEAD ? value(BUTTON.LT) : 0,
@@ -243,7 +245,9 @@ export function orbitAbout(camera, controls, pivot, yaw, pitch) {
     const offset = _orbitAxis.subVectors(camera.position, pivot);
     const angle = offset.angleTo(_orbitUp); // (from straight above)
     const turned = THREE.MathUtils.clamp(angle - pitch, ORBIT_PITCH_LIMIT, Math.PI - ORBIT_PITCH_LIMIT);
-    const across = new THREE.Vector3().crossVectors(_orbitUp, offset).normalize();
+    const across = new THREE.Vector3().crossVectors(_orbitUp, offset);
+    if (across.lengthSq() < 1e-8) across.setFromMatrixColumn(camera.matrixWorld, 0).setY(0); // (straight above or below it, as at the start: about the screen's across)
+    across.normalize();
     if (across.lengthSq() > 0) swing(_orbitQ.setFromAxisAngle(across, turned - angle));
   }
 }
@@ -418,6 +422,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     if (pad.switched) was.current = { A: pad.A, B: pad.B, X: pad.X, Y: pad.Y, LB: pad.LB, RB: pad.RB, R3: pad.R3, view: pad.view, start: pad.start, left: pad.left, right: pad.right };
     dt = Math.min(dt, 0.1);
     const now = state.clock.elapsedTime;
+    if (pad.anyButton) wakeSound(); // (played with the gamepad alone, nothing else would start it)
     const pressedNow = (b) => pad[b] && !was.current[b];
     /** Held over along `key` (dir -1, 0 or 1): -1 or 1 when it steps (at once, then again while held), else 0. */
     const step = (key, dir) => {
@@ -538,8 +543,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       const panel = padMenu.panel === 'options' ? options : padMenu.panel === 'transform' ? transform : tools;
       const list = panel ? focusables(panel, colsIn(padMenu.panel)) : [];
       if (padMenu.panel === 'options') list.push({ id: PERFORMANCE_TOGGLE, parent: null }); // (the Performance panel's button, beneath Options: the pad's way to it)
-      let i = list.findIndex((f) => f.id === padMenu.id);
-      if (i < 0) i = 0; // (just opened: its button, top left)
+      let i = placeIn(list, padMenu.id, padMenu.trail); // (just opened: its button, top left; gone, a choice picked: its dropdown)
       const dy = step('y', (pad.down ? 1 : pad.up ? -1 : 0) || (pad.ls.y > MENU_TILT ? 1 : pad.ls.y < -MENU_TILT ? -1 : 0));
       if (dy && list.length) {
         // (a dropdown's choices: up / down a row of its grid; else round from the bottom to the top, and back)
@@ -568,11 +572,15 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
       if (pressedNow('A') && at && !at.slider) onSelect(at.id);
       if (pressedNow('B')) {
-        if (at?.parent) {
+        if (at?.open) {
+          onSelect(at.id); // (on an open group's or dropdown's own button: that closes, still lit)
+        } else if (at?.parent) {
           onSelect(at.parent); // (up a level: the dropdown or group it's in closes, and is lit)
           at = { id: at.parent };
         } else {
-          if (padMenu.panel === 'transform') closeTransformMenu(); // (out of the Transform menu: it closes)
+          // (out of the panel: it closes; the Edit panel by losing the focus, above)
+          if (padMenu.panel === 'transform') closeTransformMenu();
+          else if (padMenu.panel === 'options' && options?.open) onSelect(MENU_TOGGLE);
           padMenu.active = false;
           padMenu.clicked = false;
           playTick();
@@ -580,6 +588,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         }
       }
       padMenu.id = at?.id ?? null;
+      padMenu.trail = trailOf(list, i);
       light(padMenu.active ? padMenu.id : null, padMenu.panel);
     } else if (target != null) {
       // the selected object: moved, turned, shrunk and grown

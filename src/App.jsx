@@ -407,7 +407,6 @@ function useViewerState() {
       // (not remembered)
     }
   }, [controls]);
-  const unmutedVolume = useRef(VOLUME.default); // (M: muted, then back to this)
   useEffect(() => {
     try {
       localStorage.setItem(ACCESSIBILITY_KEY, JSON.stringify(accessibility));
@@ -478,11 +477,6 @@ function useViewerState() {
       setGravity,
       setVolume: (v) => setAccessibility((a) => ({ ...a, volume: snapToSlider(VOLUME, v) })),
       setVibration: (v) => setAccessibility((a) => ({ ...a, vibration: snapToSlider(VIBRATION, v) })),
-      toggleMute: () =>
-        setAccessibility((a) => {
-          if (a.volume > 0) unmutedVolume.current = a.volume;
-          return { ...a, volume: a.volume > 0 ? 0 : unmutedVolume.current };
-        }),
       toggleReflections: () => setReflections((v) => !v),
       setClip,
       setDetail: (id, value) => setDetail((d) => ({ ...d, [id]: snapToSlider({ physicsRate: PHYSICS_RATE, grainDetail: GRAIN_DETAIL, clothDetail: CLOTH_DETAIL, liquidDetail: LIQUID_DETAIL }[id], value) })),
@@ -624,7 +618,6 @@ function useKeyboard(actions, menuOpen, leaveTool) {
       'Shift+KeyG': actions.toggleGravity, // (G alone: the selected object's Grab handles, Gizmo.jsx)
       'Shift+KeyA': () => actions.toggleEffect('globalAxes'), // Transform Axes: Local / Global
       KeyP: actions.togglePause,
-      KeyM: actions.toggleMute,
       Enter: toggleOptions,
       NumpadEnter: toggleOptions,
       Escape: () => (!isOpen.current && leaveTool.current?.()) || toggleOptions(),
@@ -835,6 +828,7 @@ function menuEntry(item, onSelect) {
       >
         <Icon name={item.icon} />
         <Label text={item.label} />
+        {item.warn && <span className="menu-warning"><Icon name="warning" /></span>}
         {(item.group || item.dropdown) && <Icon name={open ? 'dropdownOpen' : 'dropdown'} />}
         {item.more && <Icon name="more" />}
       </button>
@@ -862,6 +856,7 @@ function menuEntry(item, onSelect) {
                 {option.icon && <Icon name={option.icon} />}
                 <span className="option-label">{option.label}</span>
                 {option.selected && <Icon name="check" />}
+                {option.warn && <span className="menu-warning"><Icon name="warning" /></span>}
               </button>
             );
             if (!option.remove) return button;
@@ -1278,7 +1273,7 @@ export default function App() {
   const views = useMemo(() => availableViews({ phone, headset, xrSupported }), [phone, headset, xrSupported]);
   // derived from the session, so the panel can never disagree with what is showing
   const view = inXR ? (phone ? (viewerState.stereo ? 'phoneViewer' : 'phoneAR') : 'hmd') : viewerState.screenView;
-  // the frames measured (perf.js) for the Performance panel; heavy, the non-rigid kinds are held back (none new made, their materials reddish)
+  // the frames measured (perf.js) for the Performance panel; heavy, the non-rigid kinds' materials have a warning icon
   useEffect(() => {
     const undo = [addEffect(perfFrameStart), addAfterEffect(perfFrameEnd)];
     return () => undo.forEach((f) => f());
@@ -1427,12 +1422,12 @@ export default function App() {
       document.body.classList.remove('menu-focus');
     };
   }, [cameraPanel]);
-  // C: Camera Tracking (Ctrl+C: Copy)
+  // Alt+C: Camera Tracking (Ctrl+C: Copy)
   const cameraKey = useRef(null);
   cameraKey.current = inXR || !state.camera || cameraPanel ? null : openCameraPanel;
   useEffect(() => {
     const onKey = (e) => {
-      if (e.code !== 'KeyC' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.defaultPrevented || e.target.closest?.('input, select, textarea')) return;
+      if (e.code !== 'KeyC' || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || e.defaultPrevented || e.target.closest?.('input:not([type="range"]), select, textarea')) return;
       if (!cameraKey.current || getPicker()) return;
       e.preventDefault();
       playTick();
@@ -1442,6 +1437,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const cameraTrouble = tracking.open ? null : tracking.error || tracking.cameraError; // (its panel, open, says it itself)
+  // what's gone wrong, at the foot of Options (threejs-ui README, Errors): the app's own, then the camera's, one a line
+  const menuError = [error, cameraTrouble && `Camera: ${cameraTrouble}`].filter(Boolean).join('\n') || null;
   const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { inXR, passthroughAvailable, views, phone, input, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus }, gamepads, cameras: tracking.cameras, cameraError: tracking.cameraError });
   choosePad(state.gamepad);
   gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
@@ -1663,7 +1661,7 @@ export default function App() {
         flat
         shadows
         dpr={[1, 2]}
-        camera={{ position: [0, 1.1, 1.9], fov: 60, near: 0.02, far: 1000 }}
+        camera={{ position: [0, 0.5, 0], fov: 60, near: 0.02, far: 1000 }} // (Scene.jsx's WINDOW_START)
         onCreated={({ gl }) => {
           setPerf({ renderer: gl });
           gl.domElement.addEventListener('webglcontextlost', () => {
@@ -1700,22 +1698,21 @@ export default function App() {
       {state.handheld ? (
         <>
           <CardboardOverlay split={state.stereo} onExit={exitXR} />
-          {menuOverlay && <Hud panels={[panels.options, panels.performance]} onSelect={onSelect} error={error} />}
+          {menuOverlay && <Hud panels={[panels.options, panels.performance]} onSelect={onSelect} error={menuError} />}
         </>
       ) : sessionActive ? (
         menuOverlay && (
           <XROverlay>
-            <Hud panels={[panels.options, panels.performance]} right={[tools]} onSelect={onSelect} error={error} />
+            <Hud panels={[panels.options, panels.performance]} right={[tools]} onSelect={onSelect} error={menuError} />
           </XROverlay>
         )
       ) : (
-        <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={error} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
+        <Hud panels={leftPanels} right={[tools]} onSelect={onSelect} error={menuError} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} resizable />
       )}
       <ColorPicker onPick={(hex) => (pickerFor.current != null ? transformActions.run?.(`${TRANSFORM.color}=${hex}`, pickerFor.current) : onSelect(colorId('paintColor', hex)))} />
       {transform && !sessionActive && !state.handheld && <TransformMenu panel={transform} onSelect={onSelect} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
       {!sessionActive && !state.handheld && <HeaderLabel tool={(TOOLS.find((t) => t.value === state.tool) ?? TOOLS[0]).label} view={state.view} scale={state.sceneScale} onSelect={onSelect} tracking={tracking} sbs={SCREEN_STEREO_VIEWS.includes(state.view) ? (state.view === 'sbsFull' ? 'full' : 'half') : null} />}
       {cameraPanel && <CameraPanel key={state.camera} tracker={tracking.tracker} settings={state} onSetting={actions.setCamera} onClose={() => tracking.setOpen(false)} />}
-      {!cameraPanel && !inXR && (tracking.error || (state.menuOpen && tracking.cameraError)) && <p className="toast">Camera: {tracking.error || tracking.cameraError}</p>}
     </>
   );
 }

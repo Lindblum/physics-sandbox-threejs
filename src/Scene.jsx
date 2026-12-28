@@ -3,7 +3,6 @@ import { createPortal, useFrame, useLoader, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei';
 import { IfInSessionMode, XROrigin, useXR } from '@react-three/xr';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
@@ -18,16 +17,19 @@ import { Physics, useRapier } from '@react-three/rapier';
 import { AirDrag, BounceThreshold, Bubbles, ContactSounds, GlowLights, Holds, MaterialLabels, Particles, SandboxBodies, aboveFloor, flashLocked, isFlashing, makeBody, particles, setLookQuality, transformMatrix, withMade } from './Physics.jsx';
 import { SHAPES, colliderEdgesOf, restingPosition, shapeOf, shapedShape, wireAt, wireOf } from './shapes.js';
 import { surfaceNow } from './Cloth.jsx';
+import { lumpsOf } from './liquidSurface.js';
 import { AxisGizmo, Stretcher, axisLock, gizmoMode, modeLabel } from './Gizmo.jsx';
 import { TRANSFORM, closeTransformMenu, getTransformMenu, openTransformMenu, transformActions } from './transformMenu.js';
-import { materialById, materialKind, randomMaterial } from './materials.js';
+import { isShell, materialById, randomMaterial } from './materials.js';
 import { Fluids } from './Fluids.jsx';
-import { grainMeshes, pourCentre, pours, resizedPour } from './grains.js';
+import { draggedOnLine } from './grabLine.js';
+import { grainMeshes, pourCentre, pourNear, pours, resizedPour } from './grains.js';
 import { PhoneStereoCameraFeed, PhoneStereoXR } from './PhoneStereo.jsx';
 import { SideBySide, sbsEyes } from './SideBySide.jsx';
 import { StandIns } from './StandIns.jsx';
 import { HeadCamera, unleaned } from './HeadCamera.jsx';
 import { GamepadControls, focusMenu, look, orbitAbout, orbitMode, placeSize, selectedCentre, turnHeld } from './Gamepad.jsx';
+import { Reflections } from './Reflections.jsx';
 import { Reticle } from './Reticle.jsx';
 import { CameraBounds, cameraBounds } from './CameraBounds.jsx';
 import { cameraPanelOpen } from './menuFocus.js';
@@ -57,17 +59,13 @@ class AssetBoundary extends Component {
   }
 }
 
-// The windowed view looks at the disc from a little way off, a bit above;
-// in XR you start just off its edge, facing its centre, real size: the disc's
-// top is the floor you stand on
-const LOOK_AT = [0, 0.15, 0];
-const XR_START = [0, 0, 1.5];
+// You start at the disc's centre: windowed, half a metre above it, looking
+// ahead and a little down; in XR standing on it, real size, its top the floor
+const LOOK_AT = [0, 0.3, -0.5];
+const XR_START = [0, 0, 0];
 // the window's camera, as App.jsx's Canvas starts it
-const WINDOW_START = [0, 1.1, 1.9];
+const WINDOW_START = [0, 0.5, 0];
 const WINDOW_FOV = 60;
-const ENVIRONMENT_INTENSITY = 0.5; // the studio's light on the objects, besides the sun's (fuller, it washes them out)
-const SKY_REFLECTION = 4; // how much brighter the sky is in reflections than behind (the stars are dim)
-const SKY_ENVIRONMENT_INTENSITY = 0.7; // the sky's (and its lights') light on the objects
 const GRAVITY = [0, -9.81, 0];
 const NO_GRAVITY = [0, 0, 0];
 // Without controllers (gaze, phones) the XR panel stands at waist height,
@@ -138,143 +136,6 @@ function Backdrop({ background }) {
       </Suspense>
     </AssetBoundary>
   );
-}
-
-/**
- * What the objects reflect (the metals and the glassy ones most). With the
- * skybox behind: the sky, brightened (the stars alone are too dark to mirror:
- * metals and mercury would look black in it), with a studio's lights in it for
- * highlights. With passthrough or a solid colour behind, the stars would look
- * wrong: a neutral studio instead. Display → Reflections off: nothing (only the
- * lights light them; faster).
- *
- * Reflections are live: a probe over the middle of the disc sees the scene
- * itself (the objects, in their colours, and the disc) with that sky and
- * studio round it, one of its six faces a frame, and what it saw becomes what
- * everything reflects. So polished metal and glass mirror what's around them.
- * (From one point: an object far from the middle sees things a little off.)
- */
-const PROBE = { size: 128, at: [0, 0.3, 0] }; // px a face; where it looks from (m)
-
-function Environment({ reflections, sky }) {
-  const gl = useThree((s) => s.gl);
-  const scene = useThree((s) => s.scene);
-  const base = useRef(null); // the sky and studio (a PMREM render target), round the live probe
-  const probe = useMemo(() => {
-    const target = new THREE.WebGLCubeRenderTarget(PROBE.size, { type: THREE.HalfFloatType });
-    const camera = new THREE.CubeCamera(0.01, 100, target);
-    camera.position.set(...PROBE.at);
-    camera.updateMatrixWorld(true);
-    return { target, camera, face: 0, pmrem: null, out: null, ready: false, compiling: false };
-  }, []);
-  useEffect(
-    () => () => {
-      if (probe.out && scene.environment === probe.out.texture) scene.environment = null;
-      probe.target.dispose();
-      probe.out?.dispose();
-      probe.pmrem?.dispose();
-      probe.out = probe.pmrem = null;
-    },
-    [probe, scene],
-  );
-  // one face of the probe a frame (all six at once would stall a frame); after the sixth, the reflections are what it saw
-  useFrame(() => {
-    if (!reflections || !base.current) return;
-    const camera = probe.camera;
-    if (camera.coordinateSystem !== gl.coordinateSystem) {
-      camera.coordinateSystem = gl.coordinateSystem;
-      camera.updateCoordinateSystem();
-      camera.updateMatrixWorld(true);
-    }
-    const target0 = gl.getRenderTarget();
-    const face0 = gl.getActiveCubeFace();
-    const mip0 = gl.getActiveMipmapLevel();
-    const xr0 = gl.xr.enabled;
-    // the materials' shaders as the probe draws them (untoned, into its target) built first, in the background
-    // (compileAsync: the GPU's driver compiles them in parallel), not all at once in its first face's draw (seconds' freeze)
-    if (!probe.ready) {
-      if (probe.compiling) return;
-      probe.compiling = true;
-      const target0 = gl.getRenderTarget();
-      gl.setRenderTarget(probe.target, 0);
-      const done = gl.compileAsync(scene, camera.children[0]);
-      // (and the shader turning what it saw into reflections, set going now: ready by the time the sixth face is drawn;
-      // built while a render target's set, as it's used, untoned and linear, or it's another shader)
-      probe.pmrem ??= new THREE.PMREMGenerator(gl);
-      probe.pmrem.compileCubemapShader();
-      gl.setRenderTarget(target0);
-      done.then(() => {
-        probe.ready = true;
-        probe.compiling = false;
-      });
-      return;
-    }
-    const { background, backgroundIntensity, backgroundBlurriness } = scene;
-    // (round it, the sky and studio as reflected, not the dim stars behind)
-    scene.background = base.current.texture;
-    scene.backgroundIntensity = 1;
-    scene.backgroundBlurriness = 0;
-    gl.xr.enabled = false;
-    gl.setRenderTarget(probe.target, probe.face);
-    gl.render(scene, camera.children[probe.face]);
-    gl.xr.enabled = xr0;
-    gl.setRenderTarget(target0, face0, mip0);
-    Object.assign(scene, { background, backgroundIntensity, backgroundBlurriness });
-    probe.face = (probe.face + 1) % 6;
-    if (probe.face) return;
-    probe.pmrem ??= new THREE.PMREMGenerator(gl);
-    probe.out = probe.pmrem.fromCubemap(probe.target.texture, probe.out);
-    scene.environment = probe.out.texture;
-  });
-  // (made and disposed in the one effect: made in a memo, React's dev double run would dispose it and keep using it)
-  useEffect(() => {
-    if (!reflections) return;
-    let target = null;
-    let gone = false;
-    const make = (texture) => {
-      if (gone) return;
-      const pmrem = new THREE.PMREMGenerator(gl);
-      const room = new RoomEnvironment();
-      if (texture) {
-        // the studio's lights only, round the sky (not its walls and boxes)
-        room.children.filter((o) => o.isMesh && !o.material.emissive?.getHex()).forEach((o) => {
-          o.removeFromParent();
-          o.material.dispose();
-        });
-        room.background = texture;
-        room.backgroundIntensity = SKY_REFLECTION;
-      }
-      // (the probe's size: the reflections' map the same size before and after the probe's, or every material's shader is built again)
-      target = pmrem.fromScene(room, 0.04, 0.1, 100, { size: PROBE.size });
-      room.dispose();
-      pmrem.dispose();
-      texture?.dispose();
-      base.current = target;
-      probe.face = 0;
-      scene.environment = target.texture; // (till the live probe has seen all round)
-      scene.environmentIntensity = texture ? SKY_ENVIRONMENT_INTENSITY : ENVIRONMENT_INTENSITY;
-    };
-    if (sky)
-      new THREE.TextureLoader().load(
-        SKY_URL,
-        (texture) => {
-          texture.mapping = THREE.EquirectangularReflectionMapping;
-          texture.colorSpace = THREE.SRGBColorSpace;
-          make(texture);
-        },
-        undefined,
-        () => make(null), // (no sky: the studio)
-      );
-    else make(null);
-    return () => {
-      gone = true;
-      base.current = null;
-      // (reflections off, or the sky changed: no reflections till they're made again)
-      if (scene.environment && (scene.environment === target?.texture || scene.environment === probe.out?.texture)) scene.environment = null;
-      target?.dispose();
-    };
-  }, [gl, scene, reflections, sky, probe]);
-  return null;
 }
 
 /** A sun casting shadows onto the disc (Display → Shadows), and a soft fill from the sky. */
@@ -398,7 +259,7 @@ const CONTEXT_GAP_M = 0.06; // in XR: this far
  * beside it: a solid's middle and radius, as resized; a soft body's, cloth's, grains' or liquid's
  * middle and its points' furthest from it. Null if it's gone.
  */
-function objectSpot(registry, id, out) {
+function objectSpot(registry, id, out, camera) {
   const entry = id != null ? registry.get(id) : null;
   const body = entry?.body.current;
   if (body) {
@@ -407,14 +268,28 @@ function objectSpot(registry, id, out) {
   }
   const pour = id != null ? pours.get(id) : null;
   if (!pour?.bodies.length) return null;
-  pourCentre(id, out);
+  // (of the grains `camera` sees, if any: a puddle spread round you has its middle under or behind you)
+  _spotView.copy(camera.matrixWorld).invert().premultiply(camera.projectionMatrix);
+  const seen = pour.bodies.map((b) => b.translation()).filter((p) => {
+    _spot.copy(p).applyMatrix4(_spotView);
+    return Math.abs(_spot.x) < 1 && Math.abs(_spot.y) < 1 && Math.abs(_spot.z) < 1;
+  });
+  if (seen.length) {
+    out.set(0, 0, 0);
+    for (const p of seen) out.add(p);
+    out.divideScalar(seen.length);
+  } else pourCentre(id, out);
   let reach = 0.05;
-  for (const b of pour.bodies) {
-    const p = b.translation();
+  for (const p of seen.length ? seen : pour.bodies.map((b) => b.translation())) {
     reach = Math.max(reach, Math.hypot(p.x - out.x, p.y - out.y, p.z - out.z));
   }
   return reach;
 }
+
+const _menuRay = new THREE.Raycaster();
+const _menuNdc = new THREE.Vector2();
+const _spot = new THREE.Vector3();
+const _spotView = new THREE.Matrix4();
 
 // the windowed menu's speech bubble: its panel and tail drawn as one shape (two, side by side, left a seam where they met)
 const BUBBLE_TAIL = 10; // px the tail reaches out from the panel's side
@@ -453,7 +328,7 @@ function TransformPlacement({ registry, id }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   useFrame(() => {
-    const reach = objectSpot(registry, id, _ctxObject);
+    const reach = objectSpot(registry, id, _ctxObject, camera);
     if (reach == null) return;
     // its side: as far right on screen as it reaches
     _ctxSideAt.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(reach).add(_ctxObject);
@@ -476,9 +351,9 @@ function TransformPlacement({ registry, id }) {
     _ctxAt.copy(_ctxObject).applyMatrix4(_ctxView);
     _ctxSide.copy(_ctxSideAt).applyMatrix4(_ctxView);
     const toScreen = (v) => [x0 + ((v.x + 1) / 2) * width, y0 + ((1 - v.y) / 2) * height];
-    const [x, y] = toScreen(_ctxAt);
-    const [sideX] = toScreen(_ctxSide);
-    const r = Math.abs(sideX - x);
+    const behind = _ctxAt.z >= 1; // (behind the camera: the menu by the middle of the view, not lost)
+    const [x, y] = behind ? [x0 + width / 2, y0 + height / 2] : toScreen(_ctxAt);
+    const r = behind ? 0 : Math.abs(toScreen(_ctxSide)[0] - x);
     const w = el.offsetWidth;
     const h = el.offsetHeight;
     let left = x + r + CONTEXT_GAP_PX;
@@ -494,7 +369,7 @@ function TransformPlacement({ registry, id }) {
     el.dataset.tail = side;
     el.style.setProperty('--tail-y', `${tailY}px`);
     bubble(el, side, tailY);
-    el.style.visibility = _ctxAt.z < 1 ? 'visible' : 'hidden'; // (behind the camera: hidden)
+    el.style.visibility = 'visible'; // (placed now: styled hidden till then)
   };
   return null;
 }
@@ -513,7 +388,7 @@ function TransformXRPlacement({ registry, id, groupRef }) {
     const t = tail.current;
     if (t) t.visible = false;
     if (!g || !g.parent || !gl.xr.isPresenting) return;
-    const reach = objectSpot(registry, id, _ctxAt);
+    const reach = objectSpot(registry, id, _ctxAt, gl.xr.getCamera());
     if (reach == null) return;
     gl.xr.getCamera().getWorldPosition(_ctxEye);
     _ctxMid.copy(_ctxAt); // (the object's middle, for the tail)
@@ -691,17 +566,15 @@ const TURN_PER_PX = 0.01; // radians an object turns per pixel Select's right bu
  */
 const toolPointer = (e) => !e.internalPointer || e.pointerType === 'ray';
 
-/** Whether material `id` (or 'random': rigid solids only) is of a kind `throttled` holds back (perf.js: while the load's heavy). */
-const heldBack = (id, throttled = []) => id !== 'random' && throttled.includes(materialKind(materialById(id)));
+/** A liquid or gravel made another kind of thing: the most points each lump's surface has (a cloth's or soft body's are each simulated). */
+const LUMP_POINTS = { solid: 6000, shell: 800 };
 
 /**
  * What Add Object (the model chosen) or Paste would make now: { shape, material
- * (an id, or 'random'), transform?, name? }, or null with another tool (or nothing copied),
- * or while its material's held back (`throttled`: no wireframe, nothing made).
+ * (an id, or 'random'), transform?, name? }, or null with another tool (or nothing copied).
  */
-function placingSpec(tool, model, material, clip, throttled) {
-  const spec = tool === 'add' ? { shape: SHAPES[model] ? model : 'cube', material } : tool === 'paste' ? clip : null;
-  return spec && heldBack(spec.material, throttled) ? null : spec;
+function placingSpec(tool, model, material, clip) {
+  return tool === 'add' ? { shape: SHAPES[model] ? model : 'cube', material } : tool === 'paste' ? clip : null;
 }
 
 const _yaw = new THREE.Quaternion();
@@ -716,7 +589,7 @@ const clipOf = (def) => ({
 });
 
 /**
- * Something `spec` describes, made at `position`, turned by `quaternion` (Physics.jsx makeBody; a liquid, sand or cloth a pour of grains).
+ * Something `spec` describes, made at `position`, turned by `quaternion` (Physics.jsx makeBody; a liquid, gravel or cloth a pour of grains).
  * `allowed`: Scene's Allow toggles, which Random keeps to.
  */
 function made(spec, position, quaternion, allowed) {
@@ -744,8 +617,8 @@ function made(spec, position, quaternion, allowed) {
  * (pointer id -> object id), for its label. Returns [handlers(id) for an
  * object's mesh, handlers for the disc's, click(e, id) for the grains'].
  */
-function useTools({ remove, tool, model, material, allowed, throttled, clip, setClip, registry, bodies, holds, setBodies, pointed, setSelected, preview, xrPlaces, paint, rematerial }) {
-  const spec = placingSpec(tool, model, material, clip, throttled);
+function useTools({ remove, tool, model, material, allowed, clip, setClip, registry, bodies, holds, setBodies, pointed, setSelected, preview, xrPlaces, paint, rematerial }) {
+  const spec = placingSpec(tool, model, material, clip);
   const controls = useThree((s) => s.controls);
   const drag = useRef(null); // { id, pointerId, ray, distance, offset }, or turning: { id, pointerId, turn: true }
   const camera = useThree((s) => s.camera);
@@ -759,7 +632,9 @@ function useTools({ remove, tool, model, material, allowed, throttled, clip, set
       if (controls) controls.enabled = true;
       return;
     }
-    if (!d.turn) holds.move(d.id, DRAG, d.ray.at(d.distance, _hand).add(d.offset));
+    if (d.turn) return;
+    const line = holds.lineOf(d.id); // (Grab limited to one axis)
+    holds.move(d.id, DRAG, line ? draggedOnLine(d, line, holds.map.get(d.id).position, _hand) : d.ray.at(d.distance, _hand).add(d.offset));
   });
 
   const endDrag = (e) => {
@@ -941,8 +816,8 @@ function PadPreview({ enabled, spec: given, surfaces, previewRef, placeRef, onPl
 }
 
 /**
- * A wireframe of what `spec` would make (grey): its outline as seen from the eye and its edges of 121° or
- * sharper, solid on the near side, dashed on the far side (see wireAt), placed (its matrix) by whoever shows it.
+ * A wireframe of what `spec` would make (grey): its outline as seen from the eye and its edges (but those
+ * shaded smooth), solid on the near side, dashed on the far side (see wireAt), placed (its matrix) by whoever shows it.
  */
 function Preview({ spec, previewRef }) {
   const near = useMemo(() => new THREE.BufferGeometry(), []);
@@ -989,7 +864,7 @@ function objectOf(mesh, registry) {
 
 /**
  * Select's, Delete's and Color's object under the reticle (`aimed`, a mesh), not selected nor held: outlined.
- * A rigid one: its outline and its near side's edges of 121° or sharper (wireAt), where they can be seen. Grains or cloth (bending, so no edges to draw): a line
+ * A rigid one: its outline and its near side's edges but those shaded smooth (wireAt), where they can be seen. Grains or cloth (bending, so no edges to draw): a line
  * round them (each of their meshes drawn again a little fatter, from behind). Select's blue, to show it can
  * be selected; Delete's red (`warn`), the object dithered half away (every other pixel, a checkerboard), to
  * show it would go; Color's in its colour (`color`). Like every outline: OUTLINE.px wide, nothing of the far side.
@@ -1083,9 +958,15 @@ function wideLines(color, dashed = false) {
   line.raycast = () => null;
   let buffer = null; // the segments' ends, kept and refilled (made again only when they outgrow it)
   let distances = null; // (dashed: how far along each end is, wireAt's lineDistance)
+  let version = null; // which of `from`'s wires it holds (wireOf's)
   return {
     line,
     update(from, matrix, size) {
+      material.resolution.set(size.width, size.height);
+      line.matrix.copy(matrix);
+      line.matrixWorld.copy(matrix);
+      if (version != null && version === from.userData.wire?.version) return; // (the same lines as last time)
+      version = from.userData.wire?.version ?? null;
       const n = from.drawRange.count; // (vertices: two a segment)
       const p = from.getAttribute('position').array;
       if (!buffer || buffer.array.length < n * 3) {
@@ -1100,15 +981,14 @@ function wideLines(color, dashed = false) {
         }
       }
       buffer.array.set(p.subarray(0, n * 3));
+      buffer.clearUpdateRanges();
+      buffer.addUpdateRange(0, n * 3);
       buffer.needsUpdate = true;
       if (dashed) {
         distances.array.set(from.getAttribute('lineDistance').array.subarray(0, n));
         distances.needsUpdate = true;
       }
       geometry.instanceCount = n / 2;
-      material.resolution.set(size.width, size.height);
-      line.matrix.copy(matrix);
-      line.matrixWorld.copy(matrix);
     },
     dispose() {
       geometry.dispose();
@@ -1330,7 +1210,7 @@ const OUTLINE = { color: '#ffd400', px: 3 }; // the selected object's outline: s
 
 /**
  * The selected object (`id`) outlined in solid yellow: as every outline, its outline and its near side's edges
- * of 121° or sharper (wireAt), OUTLINE.px wide, where they can be seen. `bodies`: the list (its shape).
+ * but those shaded smooth (wireAt), OUTLINE.px wide, where they can be seen. `bodies`: the list (its shape).
  */
 function SelectedOutline({ registry, id, bodies }) {
   const geometry = useMemo(() => new THREE.BufferGeometry(), []);
@@ -1498,7 +1378,7 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
   const leftPreview = useRef(null);
   const rightPreview = useRef(null);
   const previews = useMemo(() => ({ left: leftPreview, right: rightPreview }), []);
-  const spec = placingSpec(state.tool, state.model, state.material, state.clip, state.throttled);
+  const spec = placingSpec(state.tool, state.model, state.material, state.clip);
   const placing = useRef(spec);
   placing.current = spec;
   const surfaces = () => [...[...registry.values()].map((e) => e.mesh.current), ...grainMeshes()].filter(Boolean); // (the platform among them; grains and cloth too)
@@ -1580,6 +1460,21 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [registry]);
+  // Delete: the selected object taken away, as its menu's Delete does (undoable)
+  useEffect(() => {
+    if (selected == null || immersive) return;
+    const onKey = (e) => {
+      if (e.code !== 'Delete' && !(e.code === 'NumpadDecimal' && e.key === 'Delete')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || cameraPanelOpen() || getPicker() || e.target.closest?.('input, select, textarea')) return;
+      e.preventDefault();
+      const h = holds.map.get(selected);
+      if (h) holds.release(selected, h.by, true);
+      transformActions.run(TRANSFORM.delete, selected);
+      playTick();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected, immersive, holds]);
   // the Transform context menu (transformMenu.js): opened for object `id` (rigid; Select taken up, it selected), its choices
   const openTransform = (id) => {
     if (id == null || !(registry.has(id) || pours.has(id)) || registry.get(id)?.def.platform) return false; // (not the platform) // (soft bodies, cloth, grains too: Gravity only, no frame)
@@ -1688,6 +1583,8 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
   const rightClick = useRef();
   rightClick.current = { open: openTransform, selected, toolsOpen: state.toolsOpen, onSelect };
   const glForMenu = useThree((s) => s.gl);
+  const cameraRef = useRef();
+  cameraRef.current = useThree((s) => s.camera);
   useEffect(() => {
     if (immersive) return;
     const canvas = glForMenu.domElement;
@@ -1708,7 +1605,15 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
       const on = pointed.get(e.pointerId);
       // (the menu open, a right click off any object only closes it: not opened again for the one selected)
       if (wasOpen && on == null) return;
-      if (open(on ?? selected)) focusMenu('transform', TRANSFORM.close);
+      // (on nothing, or the platform: a liquid, gravel or cloth right by the click, which may have moved from under it)
+      let near = null;
+      if (on == null || registry.get(on)?.def.platform) {
+        const rect = canvas.getBoundingClientRect();
+        _menuNdc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((e.clientY - rect.top) / rect.height) * 2);
+        _menuRay.setFromCamera(_menuNdc, cameraRef.current);
+        near = pourNear(_menuRay.ray);
+      }
+      if (open(near ?? on ?? selected)) focusMenu('transform', TRANSFORM.close);
       else if (!wasOpen && !getPicker()) {
         focusMenu('tools', TOOLS_TOGGLE);
         onSelect(TOOLS_TOGGLE);
@@ -1725,7 +1630,7 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
       window.removeEventListener('pointerup', onUp);
       canvas.removeEventListener('contextmenu', noMenu);
     };
-  }, [glForMenu, immersive, pointed]);
+  }, [glForMenu, immersive, pointed, registry]);
   // E, as the gamepad's X: the selected object's Edit menu, or (nothing selected) the Edit panel, opened with the focus; either open, closed
   const editKey = useRef();
   editKey.current = { open: openTransform, selected, toolsOpen: state.toolsOpen, onSelect };
@@ -1754,14 +1659,14 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
 
   const paint = (id, color = state.paintColor) => record() || setBodies((list) => list.map((b) => (b.id === id ? { ...b, color } : b)));
   // Set Material: the object made again where it is, as it's turned, of the material chosen (or a random one):
-  // its shape and size kept, its colour its new material's (a solid can become a liquid, sand or cloth, and back).
+  // its shape and size kept, its colour its new material's (a solid can become a liquid, gravel or cloth, and back).
   // A soft body or cloth keeps the shape it's in now: its surface as it lies made a shape of its own (shapedShape),
-  // so foam squashed and turned to iron stays squashed, rigid
+  // so foam squashed and turned to iron stays squashed, rigid. So does a liquid or gravel, each lump it lies in an object
+  // of its own (the biggest is what's returned); made another liquid or gravel, its grains stay where they are.
   const rematerial = (id, chosen = state.material) => {
     const entry = registry.get(id);
     const def = entry?.def ?? bodies.find((b) => b.id === id);
     if (!def || (def.material === chosen && !def.color)) return; // (already of it)
-    if (heldBack(chosen, state.throttled)) return; // (a non-rigid one, while the load's heavy)
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     const body = entry?.body.current;
@@ -1774,7 +1679,12 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
     } else return;
     let shapeId = def.shape;
     let transform = def.transform;
-    const lying = surfaceNow(id);
+    const to = materialById(chosen);
+    const pour = pours.get(id);
+    const grains = pour && !isShell(pour.material) ? pour.bodies.flatMap((b) => Object.values(b.translation())) : null;
+    const flows = to.simulation === 'liquid' || to.simulation === 'granular';
+    const lumps = grains?.length && !flows ? lumpsOf(grains, pour.radius, isShell(to) ? LUMP_POINTS.shell : LUMP_POINTS.solid) : [];
+    const lying = surfaceNow(id) ?? lumps.shift();
     if (lying) {
       try {
         const { shape: shaped, centre } = shapedShape(lying, shapeOf(def.shape).label);
@@ -1782,6 +1692,7 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
         position.copy(centre);
         quaternion.identity();
       } catch (e) {
+        lumps.length = 0;
         console.warn('[physics-sandbox] could not keep its shape (made as it was made instead)', e);
       }
     }
@@ -1792,8 +1703,20 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
     if (def.attach) next.attach = def.attach; // (and its attachments: found again by their keys)
     if (def.movable === false) next.movable = false;
     if (def.platform) next.platform = true;
+    if (grains?.length && flows) Object.assign(next, { grains, grainRadius: pour.radius });
+    // (a liquid's or gravel's other lumps)
+    const others = [];
+    for (const lump of lumps) {
+      try {
+        const { shape: shaped, centre } = shapedShape(lump, shapeOf(def.shape).label);
+        aboveFloor(centre, quaternion, shaped.geometry, transformMatrix());
+        others.push(Object.assign(made({ shape: shaped.id, material: chosen }, centre, quaternion, state.allowed), def.gravity === false && { gravity: false }, def.movable === false && { movable: false }));
+      } catch {
+        // (too small or flat to be solid: left out)
+      }
+    }
     record();
-    setBodies((list) => list.map((b) => (b.id === id ? next : b)));
+    setBodies((list) => others.reduce(withMade, list.map((b) => (b.id === id ? next : b))));
     return next;
   };
   if (import.meta.env.DEV) window.__sandbox = { bodies, rematerial, registry, holds, gl: glForMenu }; // (for tests)
@@ -1805,7 +1728,6 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
     model: state.model,
     material: state.material,
     allowed: state.allowed,
-    throttled: state.throttled,
     clip: state.clip,
     setClip,
     registry,
@@ -1854,7 +1776,7 @@ export default function Scene({ state, tracking, panels, onSelect, menuOverlay, 
           }
         />
       )}
-      <Environment reflections={state.reflections} sky={state.background !== 'solid' && !inAR} />
+      <Reflections reflections={state.reflections} sky={state.background !== 'solid' && !inAR} registry={registry} />
       <Lights shadows={state.shadows} />
       <Physics gravity={state.gravity ? GRAVITY : NO_GRAVITY} paused={state.simPaused} timeStep={1 / state.physicsRate}>
         <WakeOnGravity gravity={state.gravity} />

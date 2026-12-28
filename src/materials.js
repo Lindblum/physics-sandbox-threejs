@@ -14,7 +14,7 @@
 //   attenuation_color, attenuation_distance_m   a clear one's tint through its depth: light going
 //                            this far through it is left this colour (glass's green, ice's blue)
 //   emissive, emissive_intensity, emissive_pattern   its glow (pattern: only in its texture's hollows,
-//                            as lava glows through its cracks); light_cd: the light it casts (candela)
+//                            glowing through its cracks); light_cd: the light it casts (candela)
 //   luster                   the mineralogist's word for its shine (metallic, vitreous, resinous, ...)
 //   reflectance              how much light its surface mirrors when not a metal (0 to 1)
 //   texture, texture_scale_m its surface pattern (see textures.js) and how big that is (m)
@@ -35,8 +35,10 @@
 //                            that much apart (see Glue in Physics.jsx)
 //   simulation, grain_count, sim_cohesion, sim_viscosity   made of many grains, not one solid
 //                            (see Fluids.jsx): liquid (droplets that cling together, by
-//                            sim_cohesion m/s², and drag on each other, by sim_viscosity 0 to 1),
-//                            granular (sand), cloth (a stuffed shell of points held by threads),
+//                            sim_cohesion m/s², and drag on each other, by sim_viscosity 0 to 1;
+//                            sim_thickness, 1/s: how fast a whole blob's shearing dies away, honey's),
+//                            granular (gravel; with sim_bond, snow: its grains
+//                            frozen together, a bond breaking at a knock of that many m/s, see snow.js), cloth (a stuffed shell of points held by threads),
 //                            soft (a shell that dents and springs back: see Cloth.jsx) or film
 //                            (a soap bubble: a shell of points that surface tension pulls round,
 //                            the air inside keeping its volume; Scene → Allow Soft Bodies);
@@ -44,7 +46,8 @@
 //   particles, particle_rate, impact_particles   the particles it gives off all the time, how many
 //                            (× the preset's), and where struck (see particles.js)
 //   shader                   a look of its own instead of the table's (bubble: a soap film's swirling
-//                            thin-film colours, see Physics.jsx bubbleLook)
+//                            thin-film colours, see Physics.jsx bubbleLook; mirror: the table's, but reflecting
+//                            what's really there, undimmed, see Reflections.jsx)
 //   pops                     yes: it bursts at the first touch of anything not bubble_safe (a soap bubble; see Bubbles
 //                            in Physics.jsx), and a light breeze carries it
 //   bubble_safe              yes: a soap bubble touches it without bursting: wet things (its film just
@@ -109,6 +112,8 @@ function material(row) {
     grainCount: n(row.grain_count, 250),
     cohesion: n(row.sim_cohesion, 0),
     simViscosity: n(row.sim_viscosity, 0),
+    thickness: n(row.sim_thickness, 0),
+    bond: n(row.sim_bond, 0),
     gravityScale: typeof row.gravity_scale === 'number' ? row.gravity_scale : null,
     damping: n(row.damping, 0),
     jiggle: n(row.jiggle, 0),
@@ -164,10 +169,10 @@ export const MATERIALS = rows.map((cells) => material(Object.fromEntries(header.
 /** The table's columns, in order. */
 export const MATERIAL_COLUMNS = header;
 
-export const materialById = (id) => MATERIALS.find((m) => m.id === id) ?? MATERIALS.find((m) => m.id === 'wood');
+const RENAMED = { sand: 'gravel' }; // (in scenes saved before)
+export const materialById = (id) => MATERIALS.find((m) => m.id === (RENAMED[id] ?? id)) ?? MATERIALS.find((m) => m.id === 'wood');
 /** What every object moves through: its drag, and its buoyancy (gases lighter than it rise). */
-export const AIR = materialById('air');
-export const AIR_DENSITY = AIR.density;
+export const AIR_DENSITY = 1.204; // kg/m³, at 20 °C and 1 atm
 /** The disc's material. */
 export const DISC_MATERIAL = materialById('concrete');
 /** The ten starting objects', one each. */
@@ -175,7 +180,7 @@ export const STARTING_MATERIALS = ['wood', 'steel', 'rubber', 'ice', 'glass', 'g
 /**
  * What a material is simulated as beyond a rigid body, for Scene's Allow
  * toggles (they can cost a lot): 'soft', 'cloth', 'fluid' (a liquid of
- * droplets), 'grains' (sand: hundreds of small colliding bodies), 'particle'
+ * droplets), 'grains' (gravel: hundreds of small colliding bodies), 'particle'
  * (a gas or plasma giving off a stream of sprites, which don't collide),
  * 'jiggle' (a rigid body that wobbles), or null. A soap bubble's film counts as soft.
  */

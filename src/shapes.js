@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { silhouetteIcon } from './silhouette.js';
+import { SMOOTH_DEGREES, smoothNormals } from './smooth.js';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-// The shapes the Tools make, real size: a 10 cm cube, a 10 cm ball, a
+// The shapes the Tools make, real size: a 10 cm cube (and a box, the cube hollow and open at the top, its wall 6 mm), a 10 cm ball, a
 // cylinder 10 cm across and tall (and a hollow one, a tube with a 6 mm wall), a ring 14 cm across, a helix (a coil of three turns) 9.6 cm across
 // and 12 cm tall, a bowl (a hollow
 // hemisphere) 14 cm across, and polyhedra 15 cm
@@ -560,9 +561,71 @@ function bowl() {
   };
 }
 
+/**
+ * A box: the cube hollow, its top side open, its walls and bottom TUBE.wall thick (as the hollow cylinder's).
+ * It collides as its surface's triangles (as the bowl: Rapier's hulls this thin let things sink through).
+ */
+function box() {
+  const a = CUBE_SIZE;
+  const t = TUBE.wall;
+  const o = a / 2; // the outside's half width, and height
+  const i = o - t; // the inside's half width
+  const f = -o + t; // the inside's floor
+  const ring = (d, y) => [v3(-d, y, d), v3(d, y, d), v3(d, y, -d), v3(-d, y, -d)]; // counter-clockwise from above
+  const [low, high, rim, floor] = [ring(o, -o), ring(o, o), ring(i, o), ring(i, f)];
+  const quads = [[low[3], low[2], low[1], low[0]], floor]; // the bottom, outside and inside
+  for (let k = 0; k < 4; k++) {
+    const n = (k + 1) % 4;
+    quads.push([low[k], low[n], high[n], high[k]]); // a side, outside
+    quads.push([floor[n], floor[k], rim[k], rim[n]]); // ...and inside
+    quads.push([high[k], high[n], rim[n], rim[k]]); // its rim
+  }
+  const geometry = new THREE.BufferGeometry().setFromPoints(quads.flatMap(([p, q, r, s]) => [p, q, r, p, r, s]));
+  const surface = mergeVertices(geometry.clone());
+  geometry.computeVertexNormals();
+  planarUVs(geometry);
+  const block = (x0, x1, y0, y1, z0, z1) => [x0, x1].flatMap((x) => [y0, y1].flatMap((y) => [z0, z1].map((z) => v3(x, y, z))));
+  const pieces = [
+    block(-o, o, -o, f, -o, o), // the bottom
+    block(-o, -i, f, o, -o, o),
+    block(i, o, f, o, -o, o),
+    block(-i, i, f, o, -o, -i),
+    block(-i, i, f, o, i, o),
+  ];
+  const w = 2 * i;
+  const h = a - t;
+  const hollow = w * w * h; // (its middle t / 2 up)
+  const volume = a ** 3 - hollow;
+  // its mass spread (per kg): the cube's less the hollow's; the centre of mass below the middle, and the inertia about it
+  const y = (-hollow * t) / 2 / volume;
+  const across = ((a ** 3 * a * a) / 6 - hollow * ((w * w + h * h) / 12 + (t / 2) ** 2)) / volume - y * y;
+  const upright = ((a ** 3 * a * a) / 6 - (hollow * w * w) / 6) / volume;
+  const planes = pieces.map(planesOf);
+  return {
+    id: 'box',
+    label: 'Box',
+    geometry,
+    planar: true,
+    surface,
+    trimesh: trimeshOf(surface),
+    spread: { centre: [0, y, 0], inertia: [across, upright, across] },
+    pieces: pieces.map((piece) => new Float32Array(piece.flatMap((p) => p.toArray()))),
+    hull: pieces,
+    distance: (p) => planesDistance(planes, p),
+    half: o,
+    volume,
+    radius: Math.hypot(o, o, o),
+    size: Math.cbrt(volume),
+    area: a * a,
+    drag: 1.05,
+    icon: svg('M3.75 7.25 12 2.75l8.25 4.5v9.5L12 21.25l-8.25-4.5v-9.5L12 11.75l8.25-4.5M12 11.75v9.5M7.75 7.25 12 4.95l4.25 2.3L12 9.55l-4.25-2.3ZM12 4.95v4.6'),
+  };
+}
+
 export const SHAPES = Object.fromEntries(
   [
     cube(),
+    box(),
     prism('triangularPrism', 'Triangular Prism', 3),
     prism('pentagonalPrism', 'Pentagonal Prism', 5),
     prism('hexagonalPrism', 'Hexagonal Prism', 6),
@@ -662,10 +725,11 @@ export function transformedShape(id, transform) {
 }
 
 // a shape's wireframe, for showing where it would go: its edges, by the angle between their two faces.
-// Those 121° or sharper (the faces' normals 59° or more apart) show on its near side, where a face
-// of theirs looks toward the eye (not behind it); open borders always; the rest only on its outline,
-// where one face looks toward the eye and the other away (see wireAt)
-const SHARP_EDGE = THREE.MathUtils.degToRad(59); // between the normals: a 121° edge (a hexagon's 120° corners counted sharp, clear of rounding)
+// Those that aren't shaded smooth (the faces' normals more than SMOOTH_DEGREES apart) show on its near side,
+// where a face of theirs looks toward the eye (not behind it); open borders always; the rest only on its
+// outline, where one face looks toward the eye and the other away (see wireAt)
+const CREASE = THREE.MathUtils.degToRad(SMOOTH_DEGREES); // between the normals
+const SHARP_EDGE = THREE.MathUtils.degToRad(59); // ...where the shading runs on across it all the same (a ball's, a tube's, a shape pressed from a soft body), and for the collision mesh
 const wires = new Map();
 /**
  * Shape `id`'s edges, in its own metres: { sharp, soft }, Float32Arrays of 12 a segment (its ends,
@@ -683,13 +747,13 @@ export function colliderEdgesOf(id) {
   const shape = shapeOf(id);
   if (shape.trimesh) {
     // (one that collides as its triangles: their edges)
-    const e = edgesOfGeometry(shape.surface);
+    const e = edgesOfGeometry(shape.surface, SHARP_EDGE);
     colliderWires.set(id, e);
     return e;
   }
   const parts = shape.hull.map((piece) => {
     const g = new ConvexGeometry(piece);
-    const e = edgesOfGeometry(g);
+    const e = edgesOfGeometry(g, SHARP_EDGE);
     g.dispose();
     return e;
   });
@@ -707,8 +771,9 @@ export function colliderEdgesOf(id) {
   return result;
 }
 
-/** `source`'s edges, as edgesOf's. */
-function edgesOfGeometry(source) {
+/** `source`'s edges, as edgesOf's; sharp: its faces' normals more than `crease` apart (SHARP_EDGE, where it's shaded smooth across). */
+function edgesOfGeometry(source, crease = CREASE) {
+  const shading = source.getAttribute('normal');
   const positions = source.getAttribute('position');
   const index = source.index;
   const count = index ? index.count : positions.count;
@@ -724,26 +789,34 @@ function edgesOfGeometry(source) {
     }
     corner.push(weld.get(key));
   }
-  const edges = new Map(); // "a,b" (a < b) -> [normal, …]
+  const edges = new Map(); // a × how many points + b (a < b) -> [normal, …], and `at`: the first face's corners there (a's, b's), `run`: whether the second's are shaded the same
+  const same = (i, j) => i === j || shading.getX(i) * shading.getX(j) + shading.getY(i) * shading.getY(j) + shading.getZ(i) * shading.getZ(j) > 0.999;
   const _ab = new THREE.Vector3();
   const _ac = new THREE.Vector3();
   for (let t = 0; t + 2 < count; t += 3) {
-    const [a, b, c] = [0, 1, 2].map((k) => corner[index ? index.getX(t + k) : t + k]);
+    const [i, j, k] = [0, 1, 2].map((q) => (index ? index.getX(t + q) : t + q));
+    const [a, b, c] = [corner[i], corner[j], corner[k]];
     if (a === b || b === c || a === c) continue;
     const n = _ab.subVectors(points[b], points[a]).cross(_ac.subVectors(points[c], points[a])).clone();
-    if (n.lengthSq() < 1e-16) continue;
+    if (n.lengthSq() < 1e-22) continue; // (no area)
     n.normalize();
-    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
-      const key = p < q ? `${p},${q}` : `${q},${p}`;
-      if (!edges.has(key)) edges.set(key, []);
-      edges.get(key).push(n);
+    for (const [p, q, u, v] of [[a, b, i, j], [b, c, j, k], [c, a, k, i]]) {
+      const key = p < q ? p * points.length + q : q * points.length + p; // (a number: much quicker than a string)
+      const at = p < q ? [u, v] : [v, u];
+      const edge = edges.get(key);
+      if (!edge) edges.set(key, Object.assign([n], { at }));
+      else {
+        edge.push(n);
+        edge.run = Boolean(shading) && same(edge.at[0], at[0]) && same(edge.at[1], at[1]);
+      }
     }
   }
   const sharp = [];
   const soft = [];
   for (const [key, normals] of edges) {
-    const [a, b] = key.split(',').map(Number).map((i) => points[i]);
-    if (normals.length === 2 && normals[0].angleTo(normals[1]) < SHARP_EDGE) soft.push(a.x, a.y, a.z, b.x, b.y, b.z, ...normals[0].toArray(), ...normals[1].toArray());
+    const a = points[Math.floor(key / points.length)];
+    const b = points[key % points.length];
+    if (normals.length === 2 && normals[0].angleTo(normals[1]) < (normals.run ? SHARP_EDGE : crease)) soft.push(a.x, a.y, a.z, b.x, b.y, b.z, ...normals[0].toArray(), ...normals[1].toArray());
     else if (normals.length !== 2) sharp.push(a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 0, 0, 0, 0);
     else if (normals[0].dot(normals[1]) > -0.999) sharp.push(a.x, a.y, a.z, b.x, b.y, b.z, ...normals[0].toArray(), ...normals[1].toArray()); // (not a face folded flat back on itself)
   }
@@ -765,6 +838,9 @@ export function wireAt(geometry, id, eye, farSide = false) {
  */
 export function wireOf(geometry, edges, eye, farSide = false) {
   const { sharp, soft } = edges;
+  const drawn = geometry.userData.wire;
+  if (drawn && drawn.edges === edges && drawn.farSide === farSide && drawn.eye.distanceToSquared(eye) < 1e-10) return; // (as it is already)
+  geometry.userData.wire = { edges, farSide, eye: eye.clone(), version: (drawn?.version ?? 0) + 1 };
   const need = ((sharp.length + soft.length) / 12) * 6;
   let position = geometry.getAttribute('position');
   if (!position || position.array.length < need) {
@@ -774,22 +850,26 @@ export function wireOf(geometry, edges, eye, farSide = false) {
   }
   const p = position.array;
   let n = 0;
-  /** The eye's side of edge `i`'s two faces' planes (from its middle), when `keep(s1, s2)`: the edge added. */
-  const add = (e, i, keep) => {
-    const x = eye.x - (e[i] + e[i + 3]) / 2;
-    const y = eye.y - (e[i + 1] + e[i + 4]) / 2;
-    const z = eye.z - (e[i + 2] + e[i + 5]) / 2;
-    const s1 = e[i + 6] * x + e[i + 7] * y + e[i + 8] * z;
-    const s2 = e[i + 9] * x + e[i + 10] * y + e[i + 11] * z;
-    if (!keep(s1, s2, e[i + 6] === 0 && e[i + 7] === 0 && e[i + 8] === 0)) return;
-    for (let k = 0; k < 6; k++) p[n + k] = e[i + k];
-    n += 6;
-  };
-  // sharp: a border always; else where either face looks toward the eye (the near side), or all of them (farSide)
-  const near = (s1, s2, border) => border || s1 > 0 || s2 > 0;
-  for (let i = 0; i < sharp.length; i += 12) add(sharp, i, (s1, s2, border) => (farSide === 'only' ? !near(s1, s2, border) : farSide || near(s1, s2, border)));
-  // soft: on the outline only, one face toward the eye and the other away
-  if (farSide !== 'only') for (let i = 0; i < soft.length; i += 12) add(soft, i, (s1, s2) => s1 * s2 < 0);
+  // (a plain loop: a detailed import has a couple of hundred thousand)
+  const { x: ex, y: ey, z: ez } = eye;
+  for (const e of farSide === 'only' ? [sharp] : [sharp, soft])
+    for (let i = 0; i < e.length; i += 12) {
+      // the eye's side of its two faces' planes, from its middle
+      const x = ex - (e[i] + e[i + 3]) / 2;
+      const y = ey - (e[i + 1] + e[i + 4]) / 2;
+      const z = ez - (e[i + 2] + e[i + 5]) / 2;
+      const s1 = e[i + 6] * x + e[i + 7] * y + e[i + 8] * z;
+      const s2 = e[i + 9] * x + e[i + 10] * y + e[i + 11] * z;
+      if (e === soft) {
+        if (s1 * s2 >= 0) continue; // (on the outline only, one face toward the eye and the other away)
+      } else if (farSide !== true) {
+        // sharp: a border always; else where either face looks toward the eye (the near side), or all of them (farSide)
+        const near = s1 > 0 || s2 > 0 || (e[i + 6] === 0 && e[i + 7] === 0 && e[i + 8] === 0);
+        if (near === (farSide === 'only')) continue;
+      }
+      for (let k = 0; k < 6; k++) p[n + k] = e[i + k];
+      n += 6;
+    }
   // each segment measured on from the last, as LineSegments.computeLineDistances does
   const d = geometry.getAttribute('lineDistance').array;
   let along = 0;
@@ -799,6 +879,8 @@ export function wireOf(geometry, edges, eye, farSide = false) {
     d[v + 1] = along;
   }
   geometry.setDrawRange(0, n / 3);
+  position.clearUpdateRanges();
+  position.addUpdateRange(0, n);
   position.needsUpdate = true;
   geometry.getAttribute('lineDistance').needsUpdate = true;
   geometry.computeBoundingSphere();
@@ -1016,7 +1098,8 @@ const _cutB = new THREE.Vector3();
 /**
  * An imported model (imports.js) made a shape and added to SHAPES as `id`:
  * `geometry`, a triangle soup of positions in the file's own units, centred on
- * its bounds and sized 15 cm across its farthest points (as the polyhedra).
+ * its bounds and sized 15 cm across its farthest points (as the polyhedra), shaded
+ * smooth where its faces are nearly in line (smooth.js).
  * Its collider is a low-resolution collision mesh of convex pieces (see
  * decompose), which keeps its holes and hollows; its volume and resting height
  * are theirs (the file's mesh needn't be closed). Throws if it's flat (no volume
@@ -1040,7 +1123,7 @@ export function importedShape(id, label, geometry, { fit = true, normals = false
   let pieces = decompose(geometry, hull);
   let volume = pieces.reduce((v, piece) => v + volumeOf(new ConvexGeometry(piece)), 0);
   if (!(volume > 1e-8)) [pieces, volume] = [[hull], volumeOf(hullGeometry)]; // (nothing solid found: its hull, as before)
-  if (!normals) geometry.computeVertexNormals();
+  if (!normals) smoothNormals(geometry);
   planarUVs(geometry);
   const planes = pieces.map(planesOf);
   const all = pieces.flat();

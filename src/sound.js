@@ -76,6 +76,11 @@ function wake() {
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
 }
 
+/** A gamepad's button pressed: that starts (or wakes) the sound too, where the browser lets it; else the next click or key does. */
+export function wakeSound() {
+  if (ctx?.state !== 'running') wake();
+}
+
 /** The sound starts when the page is first touched; later touches wake it if it was suspended. */
 export function initSound() {
   for (const type of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(type, wake, { capture: true });
@@ -205,7 +210,7 @@ export function impact(material, size, speed, mass, at) {
   const strength = speed * Math.sqrt(Math.min(mass, 50) / 0.1) * 0.4 * s.gain;
   // (a light knock, a nudge: much quieter than its speed alone would say)
   const amp = 0.55 * (1 - Math.exp(-strength)) * (speed * speed) / (speed * speed + SOFT_KNOCK ** 2);
-  if (amp < 0.004) return;
+  if (!(amp >= 0.004) || !(size > 0) || !Number.isFinite(at.x + at.y + at.z)) return; // (or not a number: Web Audio throws at one)
   const t = c.currentTime + 0.003;
   const { voice: out, done } = claimVoice(c, at);
   const sizeScale = Math.min(4, Math.max(0.05, REF_SIZE / size));
@@ -300,7 +305,7 @@ export function pop(at, size) {
  */
 export function scrape(key, a, b, slide, roll, force, at) {
   const c = running();
-  if (!c) return;
+  if (!c || !Number.isFinite(slide + roll + force + at.x + at.y + at.z)) return;
   let v = scrapes.get(key);
   const press = Math.min(1, Math.max(0.08, Math.sqrt(force) / 3));
   const slideAmp = slide < 0.03 ? 0 : Math.sqrt(a.sound.scrapeGain * b.sound.scrapeGain) * Math.min(1, (slide / 0.8) ** 2) * press * 0.3;

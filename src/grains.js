@@ -2,11 +2,12 @@ import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isShell } from './materials.js';
+import { draggedOnLine, heldLine, onLine } from './grabLine.js';
 import { begin, commit, drop } from './history.js';
 
-// Things made of grains (liquids, sand: Fluids.jsx; cloth: Cloth.jsx), and
+// Things made of grains (liquids, gravel: Fluids.jsx; cloth: Cloth.jsx), and
 // holding them. A hand (or the mouse) takes the grains round where it took
-// hold: a handful of liquid or sand, a patch of cloth. Held, they're
+// hold: a handful of liquid or gravel, a patch of cloth. Held, they're
 // kinematic and keep their places round the holder's point as it moves and
 // turns; let go, they fly on at the holder's speed.
 
@@ -18,7 +19,7 @@ export const grainHolds = new Map();
 
 const DYNAMIC = 0; // Rapier's RigidBodyType
 const KINEMATIC = 2;
-const HANDFUL = 0.04; // m: liquid and sand: the grains this near where it's taken (or a few grains' worth, if bigger)
+const HANDFUL = 0.04; // m: liquid and gravel: the grains this near where it's taken (or a few grains' worth, if bigger)
 const PATCH = 3; // cloth: the points within this many of its balls' radii
 const MAX_TAKEN = 80;
 const MAX_THROW = 10; // m/s
@@ -113,7 +114,7 @@ export function takeWholePour(id, by, point) {
   return hold;
 }
 
-/** `by`'s held grains to world point `point`, turned as `quaternion`, over `dt` seconds (their velocity followed, for the throw). */
+/** `by`'s held grains to world point `point` (or as near as their axis lets them, Grab limited to one: grabLine.js), turned as `quaternion`, over `dt` seconds (their velocity followed, for the throw). */
 export function moveGrains(by, point, quaternion, dt) {
   const hold = grainHolds.get(by);
   if (!hold) return;
@@ -121,6 +122,8 @@ export function moveGrains(by, point, quaternion, dt) {
     grainHolds.delete(by); // (its pour went)
     return;
   }
+  const line = heldLine(hold, hold.id);
+  if (line) point = onLine(line, point, new THREE.Vector3());
   if (quaternion) hold.turn.copy(quaternion);
   if (hold.last && dt > 0) hold.velocity.lerp(_v.subVectors(point, hold.last).divideScalar(dt), 0.5);
   hold.last = (hold.last ?? new THREE.Vector3()).copy(point);
@@ -142,6 +145,22 @@ export function releaseGrains(by, still = false) {
     b.setBodyType(DYNAMIC, true);
     b.setLinvel(v, true);
   }
+}
+
+const NEAR_RADII = 3; // a click this many grains' radii from a grain is on its pour...
+const NEAR_ANGLE = 0.03; // ...or this far off it as you see it (radians: about 1.7°)
+
+/** The pour world `ray` passes through or close by (its nearest such grain's, along the ray): its id, or null. */
+export function pourNear(ray) {
+  let best = null;
+  for (const [id, pour] of pours)
+    for (const b of pour.bodies) {
+      const along = _v.copy(b.translation()).sub(ray.origin).dot(ray.direction);
+      if (along <= 0 || (best && along >= best.along)) continue;
+      const off = Math.sqrt(Math.max(0, _v.lengthSq() - along * along));
+      if (off <= Math.max(pour.radius * NEAR_RADII, along * NEAR_ANGLE)) best = { id, along };
+    }
+  return best?.id ?? null;
 }
 
 /** Pour `id`'s total mass, kg. */
@@ -210,13 +229,18 @@ export function useGrainPointer(id, grabs, pointed, onTake) {
   useFrame((_, delta) => {
     const d = drag.current;
     if (!d) return;
-    if (!grainHolds.has(POINTER)) {
+    const hold = grainHolds.get(POINTER);
+    if (!hold) {
       drag.current = null;
       if (controls) controls.enabled = true;
       return;
     }
     if (d.turn) moveGrains(POINTER, d.point, d.quaternion, Math.min(delta, 0.1));
-    else moveGrains(POINTER, d.ray.at(d.distance, _v.clone()), null, Math.min(delta, 0.1));
+    else {
+      const line = heldLine(hold, id);
+      const to = line ? draggedOnLine(d, line, hold.point, new THREE.Vector3()) : d.ray.at(d.distance, new THREE.Vector3());
+      moveGrains(POINTER, to, null, Math.min(delta, 0.1));
+    }
   });
   const letGo = (e) => {
     if (drag.current?.pointerId !== e.pointerId) return;

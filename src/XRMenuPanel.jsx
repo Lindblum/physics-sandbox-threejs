@@ -51,11 +51,11 @@ const _normal = new THREE.Vector3();
 const _point = new THREE.Vector3();
 
 const iconImages = new Map();
-function iconImage(name, onLoad) {
-  const key = `${ui.strong} ${name}`; // (one for each theme's colour)
+function iconImage(name, onLoad, color = ui.strong) {
+  const key = `${color} ${name}`; // (one for each theme's colour)
   if (!iconImages.has(key)) {
     const img = new Image();
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg(name, ui.strong))}`;
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg(name, color))}`;
     iconImages.set(key, img);
   }
   const img = iconImages.get(key);
@@ -266,12 +266,21 @@ function centredText(ctx, text, x, cy) {
   ctx.fillText(text, x, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
 }
 
-/** `warn`: held back while the load is heavy (reddish). */
-function drawButtonFrame(ctx, r, { hot, disabled, warn = false }) {
+/** The warning icon (`warn`: the load's heavy already), its left at `x`, its middle at `cy`. */
+function drawWarning(ctx, x, cy, size, redraw) {
+  const icon = iconImage('warning', redraw, ui.caution);
+  if (!icon.complete || !icon.naturalWidth) return;
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = 1;
+  ctx.drawImage(icon, x, cy - size / 2, size, size);
+  ctx.globalAlpha = alpha;
+}
+
+function drawButtonFrame(ctx, r, { hot, disabled }) {
   roundRect(ctx, r.x, r.y, r.w, r.h, 18);
-  ctx.fillStyle = warn ? (hot ? 'rgba(255, 64, 64, 0.32)' : 'rgba(255, 64, 64, 0.2)') : disabled ? ui.ink(0.04) : hot ? ui.accent(0.42) : ui.ink(0.10); // (lit: the focus blue)
+  ctx.fillStyle = disabled ? ui.ink(0.04) : hot ? ui.accent(0.42) : ui.ink(0.10); // (lit: the focus blue)
   ctx.fill();
-  ctx.strokeStyle = hot ? ui.accent() : warn ? 'rgba(255, 64, 64, 0.55)' : ui.ink(0.16);
+  ctx.strokeStyle = hot ? ui.accent() : ui.ink(0.16);
   ctx.lineWidth = hot ? 4 : 2;
   ctx.stroke();
 }
@@ -498,12 +507,12 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         const { option } = r;
         roundRect(ctx, r.x, r.y, r.w, r.h, 14);
         const hot = option.id === hovered;
-        ctx.fillStyle = option.warn ? 'rgba(255, 64, 64, 0.2)' : hot ? ui.accent(0.42) : option.selected ? ui.accent(0.28) : ui.ink(0.05);
+        ctx.fillStyle = hot ? ui.accent(0.42) : option.selected ? ui.accent(0.28) : ui.ink(0.05);
         ctx.fill();
-        ctx.strokeStyle = option.warn ? 'rgba(255, 64, 64, 0.55)' : hot ? ui.accent(0.9) : option.selected ? ui.accent(0.7) : ui.ink(0.12);
+        ctx.strokeStyle = hot ? ui.accent(0.9) : option.selected ? ui.accent(0.7) : ui.ink(0.12);
         ctx.lineWidth = hot ? 4 : 2;
         ctx.stroke();
-        ctx.globalAlpha = option.disabled ? (option.warn ? 0.7 : 0.4) : 1;
+        ctx.globalAlpha = option.disabled ? 0.4 : 1;
         let tx = r.x + INSET;
         if (option.icon) {
           const icon = iconImage(option.icon, redraw);
@@ -513,7 +522,12 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
         ctx.fillStyle = ui.strong;
         ctx.font = OPTION_FONT;
         // (an imported model: its X at the right end, lit red when pointed at)
-        const end = r.x + r.w - (option.remove ? r.h : 0);
+        let end = r.x + r.w - (option.remove ? r.h : 0);
+        if (option.warn) {
+          // (the load's heavy already: a warning at the right end)
+          drawWarning(ctx, end - INSET - CHECK, r.y + r.h / 2, CHECK, redraw);
+          end -= CHECK + 10;
+        }
         if (option.remove) {
           const xHot = option.remove.id === hovered;
           if (xHot) {
@@ -537,8 +551,8 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
       }
       const { item } = r;
       const hot = (item.id === hovered || parseSlide(hovered)?.id === item.id) && !item.disabled;
-      drawButtonFrame(ctx, r, { hot, disabled: item.disabled, warn: item.warn });
-      ctx.globalAlpha = item.disabled ? (item.warn ? 0.7 : 0.4) : 1;
+      drawButtonFrame(ctx, r, { hot, disabled: item.disabled });
+      ctx.globalAlpha = item.disabled ? 0.4 : 1;
       const img = iconImage(item.icon, redraw);
       if (img.complete && img.naturalWidth) ctx.drawImage(img, r.x + INSET, r.y + (r.h - ICON) / 2, ICON, ICON);
       ctx.fillStyle = ui.strong;
@@ -582,6 +596,10 @@ export function XRPanel({ panel, onSelect, groupRef, focusKey }) {
       if (list || item.more) {
         const icon = iconImage(item.more ? 'more' : list.open ? 'dropdownOpen' : 'dropdown', redraw);
         if (icon.complete && icon.naturalWidth) ctx.drawImage(icon, right - TRAILING, r.y + (r.h - TRAILING) / 2, TRAILING, TRAILING);
+        right -= TRAILING + ICON_GAP;
+      }
+      if (item.warn) {
+        drawWarning(ctx, right - TRAILING, r.y + r.h / 2, TRAILING, redraw);
         right -= TRAILING + ICON_GAP;
       }
       const { name, value } = splitLabel(item.label);

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
-// Particles: what smoke, steam, fire, lava, glowing things give off all the
+// Particles: what smoke, steam, fire, glowing things give off all the
 // time (a material's `particles` column), and what flies where some are struck
-// (`impact_particles`: sand's dust, water's splash, lava's sparks). Soft round
+// (`impact_particles`: gravel's dust, water's splash). Soft round
 // sprites simulated on the CPU, drawn as two batches of points: glowing ones
 // added onto what's behind them, the rest (smoke, dust) laid over it.
 
