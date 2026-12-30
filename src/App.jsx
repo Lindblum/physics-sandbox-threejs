@@ -1102,7 +1102,7 @@ function ResizeHandle({ stretch = 1, onResize, left = false }) {
   return <div className={`hud-resize${left ? ' left' : ''}`} onPointerDown={onPointerDown} onDoubleClick={() => onResize(null)} title="Resize (double-click to fit)" />;
 }
 
-/** The panels, top to bottom; `panelRef` on them together. The first (Options) takes `size`, `onResize` and shows `error`; `others`: { panel id: { size, onResize } }. */
+/** The panels, top to bottom; `panelRef` on them together. The first (Options) takes `size` and `onResize`; Performance shows `error`, at its foot; `others`: { panel id: { size, onResize } }. */
 function HudPanel({ others = {}, panelRef, panels, onSelect, error, size, onResize, stretch, right }) {
   return (
     <div className={`hud-stack${right ? ' hud-stack-right' : ''}`} ref={panelRef}>
@@ -1111,7 +1111,7 @@ function HudPanel({ others = {}, panelRef, panels, onSelect, error, size, onResi
           key={panel.id}
           panel={panel}
           onSelect={onSelect}
-          error={i === 0 ? error : null}
+          error={panel.id === 'performance' ? error : null}
           size={i === 0 ? size : others[panel.id]?.size}
           onResize={i === 0 ? onResize : others[panel.id]?.onResize}
           stretch={stretch}
@@ -1477,7 +1477,7 @@ export default function App() {
   }, []);
 
   const cameraTrouble = tracking.open ? null : tracking.error || tracking.cameraError; // (its panel, open, says it itself)
-  // what's gone wrong, at the foot of Options (threejs-ui README, Errors): the app's own, then the camera's, one a line
+  // what's gone wrong, at the foot of the Performance panel (threejs-ui README, Errors): the app's own, then the camera's, one a line
   const menuError = [error, cameraTrouble && `Camera: ${cameraTrouble}`].filter(Boolean).join('\n') || null;
   const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { inXR, passthroughAvailable, views, phone, input, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus }, gamepads, cameras: tracking.cameras, cameraError: tracking.cameraError, sceneName });
   choosePad(state.gamepad);

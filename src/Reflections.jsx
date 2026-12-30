@@ -22,7 +22,7 @@ import { getPerf } from './perf.js';
 // Mirror (materials.csv, shader: mirror) reflects what's really there, at its own brightness: the backdrop as it's
 // seen, no brightened sky nor studio lights. For checking the others by.
 
-const SKY_URL = `${import.meta.env.BASE_URL}img/skybox.jpg`;
+const SKY_URL = `${import.meta.env.BASE_URL}img/space.jpg`;
 const PROBE = { size: 256, at: [0, 0.3, 0] }; // px a face; where the shared one looks from (m)
 const SKY_REFLECTION = 4; // how much brighter the sky is in reflections than behind (the stars are dim)
 const ENVIRONMENT_INTENSITY = 0.5; // the studio's light on the objects, besides the sun's (fuller, it washes them out)
