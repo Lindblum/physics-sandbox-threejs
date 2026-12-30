@@ -65,7 +65,9 @@ Synthesized live (Web Audio, `src/sound.js`), no recordings. A strike rings both
 
 ## Files
 
-Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object where it is, their PBR materials with their textures (glass and water see-through with their index of refraction, glowing things emissive) and the sun. Blender opens it with File → Import → glTF 2.0; each object's material, mass, density, friction, bounce and velocity are in its Custom Properties. Load brings one back (one saved here, or re-exported from Blender with custom properties included).
+Options → File → Save saves a `.glb` (glTF 2.0): the disc, every object where it is, their PBR materials with their textures (glass and water see-through with their index of refraction, glowing things emissive) and the sun. Blender opens it with File → Import → glTF 2.0; each object's material, mass, density, friction, bounce and velocity are in its Custom Properties. Load brings one back (one saved here, or re-exported from Blender with custom properties included).
+
+The scene takes its file's name, without the extension, when it's saved or loaded: the button then reads `Save: <name>`, and saving again suggests that name (a dated one, `physics-sandbox-…`, until it has one). New clears it. The name is given in the browser's Save dialog where there is one (Chrome, Edge), else in a box asking for it (Brave, unless its File System Access API flag is on, Firefox, Safari); in XR or from a gamepad's press neither can be shown, so it downloads under the name it has.
 
 ## Options
 
@@ -102,6 +104,7 @@ Options → File → Save downloads a `.glb` (glTF 2.0): the disc, every object 
 | --- | --- | --- | --- |
 | Left stick | Move about (level, the way you face) | Move it; held in (L3), lift it (pushed or not) | Step up / down (left / right: a slider) |
 | Right stick | Look round (Controls → Orbit: Object: orbit the selected, or the middle; R3 or a tap of Select switches it) | Turn it (as the view orbits) | |
+| Gyro (Controls → Gyro Turning) | As the right stick: look round, or orbit | Turn it, following the pad as if it were in your hands: it starts with a real turn of the pad and stops when the pad's held still (in Grab / Scale / Rotate with one axis, about that axis) | |
 | LT / RT | | Shrink / grow it | |
 | A | Select: select the object under the reticle; Add Model (or Paste): make one where its wireframe is (straight ahead of the middle of the screen); else step into the Edit panel (opening it) | Select another object under the reticle | Press what's lit |
 | B | Another tool than Select (Add Model, …): back to Select | Let go of it (none selected) | Back a level (an open group or list closes); from the top, close the menu |

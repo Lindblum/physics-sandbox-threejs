@@ -36,8 +36,9 @@ import { grainHolds, moveGrains, nearestGrain, pourAnchor, pourCentre, pours, re
 // - A otherwise (nothing selected, no object under the reticle, nothing to place) steps into the Edit panel (opening it): the D-pad or the left stick
 //   steps up and down through it (left / right set a slider), A presses what's lit, B goes up a
 //   level (closes the dropdown it's in), and from the top level, back out.
-// - Controls → Gyro Turning: turning the pad itself turns and tilts the view as the right stick
-//   looks round (gyro.js, gyroUse), so the reticle aims with it; whatever's selected, not in menus.
+// - Controls → Gyro Turning: turning the pad itself does what the right stick does just then (gyro.js, gyroUse; not in
+//   menus): looks round, so the reticle aims with it; in orbit mode, or Select held, orbits; an object selected, turns
+//   it, as if it were the pad in your hands.
 // - X: an object selected, the Object menu beside it; nothing selected, the Edit panel opened and stepped into;
 //   pressed again (either open), it closes.
 // - Start opens Options and steps into it (worked as the Edit panel is), from anything; pressed
@@ -59,6 +60,11 @@ const SIZE = { min: 0.2, max: 10 }; // how much one holding shrinks or grows it
 /** Add Object's (and Paste's) size before it's put down: LT / RT shrink and grow its wireframe (Scene.jsx's PadPreview makes it so). */
 export const placeSize = { k: 1, tool: null };
 const REST_S = 0.3; // the sticks and triggers at rest this long: let go
+// the gyro turning an object: a hand's never quite still, so it starts with a real turn of the pad and stops once it's held still
+// (else the object would hang in the air, held, as long as it's selected)
+const GYRO_START = 8; // degrees a second: this fast, it starts...
+const GYRO_STILL = 3; // ...under this for REST_S, it stops
+const GYRO_TAP = 5; // degrees turned with Select held: that was orbiting, not a tap
 const MENU_TILT = 0.6; // a stick tilted this far steps (as Grab.jsx's)...
 const MENU_REPEAT = [0.4, 0.12]; // ...again after this long held, then this often
 const PICK_SV_RATE = 0.8; // the colour picker: across its square per second at full tilt (left stick)...
@@ -290,6 +296,12 @@ function lockedTurn(camera, axis, q, rs) {
   const push = _lockPush.set(rs.x, -rs.y, 0).applyQuaternion(camera.quaternion); // (the stick's way, on the screen)
   return _lockPush.crossVectors(toCamera, push).dot(along) - toCamera.dot(along) * rs.x;
 }
+/** The gyro's turn (`twist`: { yaw, pitch } radians) about the locked axis `axis` (as lockedTurn): the share of it that's about that axis. */
+function lockedTwist(camera, axis, q, twist) {
+  const along = _lockAxis.set(0, 0, 0).setComponent(axis, 1);
+  if (!axisSpace.global) along.applyQuaternion(q);
+  return twist.yaw * along.y + twist.pitch * _lockView.set(1, 0, 0).applyQuaternion(camera.quaternion).dot(along);
+}
 const _lockAxis = new THREE.Vector3();
 const _lockView = new THREE.Vector3();
 const _lockPush = new THREE.Vector3();
@@ -321,6 +333,8 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
   const controls = useThree((s) => s.controls);
   const was = useRef({}); // the buttons last frame
   const viewOrbit = useRef(false); // Select held: has the right stick orbited (then letting go doesn't switch the axes)
+  const viewGyro = useRef(0); // ...and the degrees the gyro's orbited meanwhile
+  const gyroTurn = useRef({ on: false, rest: 0 }); // the gyro's turning the selected object (GYRO_START, GYRO_STILL)
   const steps = useRef({});
   const hold = useRef(null); // { id, start (Matrix3), size, rest }; grains or cloth: { id, grains: true, point, turn, rest }
   const sliding = useRef(null);
@@ -397,13 +411,33 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     if (hadTools.current && !toolsFocused && open.tools) onSelect(TOOLS_TOGGLE);
     hadTools.current = toolsFocused;
     // Controls → Gyro Turning: the degrees the pad's turned since last frame (taken every frame, so none pile up while it's off)
+    // (yaw +: turned left; pitch +: up). It does what the right stick does just then: looks round, orbits, or turns the selected object
     const gyro = takeGyro();
-    if (gyroUse.on && enabled && controls && !padMenu.active && !getPicker() && (gyro.yaw || gyro.pitch)) {
+    const target = tool === 'select' && selected != null && (registry.has(selected) || pours.has(selected)) ? selected : null;
+    const gyroGoes = gyroUse.on && enabled && controls && !padMenu.active && !getPicker();
+    const gyroTurns = gyroGoes && target != null && !orbitMode.on && !was.current.view && was.current.A !== undefined; // (a gamepad read last frame: it holds the object)
+    let twist = null; // the selected object's turn by the gyro this frame, in radians (done below, where the stick's is)
+    if (gyroTurns) {
+      const g = gyroTurn.current;
+      const rate = Math.hypot(gyro.yaw, gyro.pitch) / Math.max(dt, 1e-3);
+      if (rate > GYRO_START) Object.assign(g, { on: true, rest: 0 });
+      else g.rest = rate > GYRO_STILL ? 0 : g.rest + dt;
+      if (g.rest >= REST_S) g.on = false;
       const k = gyroUse.sensitivity * THREE.MathUtils.DEG2RAD;
-      unleaned(camera, () => {
-        look(camera, controls, gyro.yaw * k, gyro.pitch * k); // (yaw +: turned left; pitch +: up)
+      if (g.on) twist = { yaw: gyro.yaw * k, pitch: gyro.pitch * k };
+    } else gyroTurn.current.on = false;
+    if (gyroGoes && !gyroTurns && (gyro.yaw || gyro.pitch)) {
+      const k = gyroUse.sensitivity * THREE.MathUtils.DEG2RAD;
+      if (orbitMode.on || was.current.view) {
+        const pivot = (target != null && selectedCentre(target, registry, _orbitPivot)) || _orbitPivot.set(0, 0, 0);
+        orbitAbout(camera, controls, pivot, gyro.yaw * k, -gyro.pitch * k); // (as the stick: right, the view swings right)
         controls.update();
-      });
+        if (was.current.view && (viewGyro.current += Math.hypot(gyro.yaw, gyro.pitch)) > GYRO_TAP) viewOrbit.current = true;
+      } else
+        unleaned(camera, () => {
+          look(camera, controls, gyro.yaw * k, gyro.pitch * k);
+          controls.update();
+        });
     }
     if (enabled && cameraPanelOpen()) {
       // (the Camera Tracking panel reads the pad itself; what's held as it closes, its B, isn't pressed then)
@@ -459,7 +493,6 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
     }
     // the focus Set Material gave (into its materials) goes when another tool's taken up
     if (padMenu.active && padMenu.auto && padMenu.auto !== tool) unfocus();
-    const target = tool === 'select' && selected != null && (registry.has(selected) || pours.has(selected)) ? selected : null;
     if (hold.current && hold.current.id !== target) letGo();
 
     // LT / RT, Add Object or Paste in hand: what it'll make shrunk or grown before it's put down (back to life size with another tool)
@@ -519,6 +552,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
       }
       viewOrbit.current = false;
     }
+    if (!pad.view) viewGyro.current = 0;
 
     // D-pad left / right: Undo / Redo (in a panel they set its sliders instead)
     if (!padMenu.active && (pressedNow('left') || pressedNow('right'))) {
@@ -613,7 +647,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
         playTick();
       } else {
         const rise = (pad.up ? 1 : 0) - (pad.down ? 1 : 0); // (the D-pad)
-        const using = pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || pad.lt || pad.rt || rise;
+        const using = pad.ls.x || pad.ls.y || pad.rs.x || pad.rs.y || pad.lt || pad.rt || rise || twist;
         if (pours.has(target)) {
           // grains or cloth: a handful taken from their middle, as a mouse drag takes one, moved and turned the same way
           // (LT / RT: the whole shrunk or grown about its middle, drawn so meanwhile, made again at that size when let go)
@@ -655,6 +689,7 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
             h.point.add(_move);
             if (pad.rs.x) h.turn.premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(0, 1, 0), pad.rs.x * OBJECT_TURN * dt));
             if (pad.rs.y) h.turn.premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(1, 0, 0).applyQuaternion(camera.quaternion), pad.rs.y * OBJECT_TURN * dt));
+            if (twist) h.turn.premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(0, 1, 0), twist.yaw)).premultiply(_turnQ.setFromAxisAngle(_turnAxis.set(1, 0, 0).applyQuaternion(camera.quaternion), twist.pitch));
             moveGrains(PAD, h.point, h.turn, Math.min(dt, 0.1));
             const grow = pad.rt - pad.lt + (mode === 'scale' ? rise : 0);
             if (grow) {
@@ -701,6 +736,11 @@ export function GamepadControls({ enabled, tool, selected, setSelected, registry
             holds.move(h.id, PAD, held.position.clone().add(_move));
             if (h.axis == null) turnHeld(holds, h.id, PAD, camera, pad.rs.x * OBJECT_TURN * dt, pad.rs.y * OBJECT_TURN * dt);
             else if (pad.rs.x || pad.rs.y) turnHeldAbout(holds, h.id, PAD, h.axis, lockedTurn(camera, h.axis, held.quaternion, pad.rs) * OBJECT_TURN * dt);
+            if (twist) {
+              // (the gyro: the object follows the pad, as if it were in your hands)
+              if (h.axis == null) turnHeld(holds, h.id, PAD, camera, twist.yaw, twist.pitch);
+              else turnHeldAbout(holds, h.id, PAD, h.axis, lockedTwist(camera, h.axis, holds.map.get(h.id).quaternion, twist));
+            }
             if (mode === 'rotate' && rise) {
               if (h.axis != null) turnHeldAbout(holds, h.id, PAD, h.axis, rise * OBJECT_TURN * dt);
               else {

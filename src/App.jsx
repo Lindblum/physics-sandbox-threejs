@@ -93,6 +93,7 @@ import {
   viewPanel,
   VIEW_ICONS,
 } from './menu.js';
+import { isToggle, switchState, toggleProps } from './toggle.js';
 
 // How the display settings work:
 //   Background (Solid / Skybox / Passthrough): what is behind the disc. Changes live.
@@ -655,13 +656,17 @@ const getDomOverlay = () => store.getState().session?.domOverlayState != null;
 
 const describe = (e) => `${e?.name ?? 'Error'}${e?.message ? ` - ${e.message}` : ''}`;
 
-/** "Name: Value": the name on the left, the value against the right edge. */
-function Label({ text }) {
+/** "Name: Value": the name on the left, the value against the right edge; `toggle`: an On or Off as a switch (toggle.js). */
+function Label({ text, toggle }) {
   const { name, value } = splitLabel(text);
   return (
     <span className="label">
       <span className="name">{value ? `${name}:` : name}</span>
-      {value && <span className="value">{value}</span>}
+      {value && (
+        <span className="value" data-switch={toggle ? switchState(value) : undefined}>
+          {value}
+        </span>
+      )}
     </span>
   );
 }
@@ -706,7 +711,7 @@ function MenuButtons({ items, labels, sliderNames = [], halfNames = [], onSelect
               {flowLabels(labels, items).filter((label) => !isHalf(label)).map((label) => (
                 <div key={label} className="menu-btn">
                   <Icon name="shape" />
-                  <Label text={label} />
+                  <Label text={label} toggle />
                   <Icon name="dropdown" />
                 </div>
               ))}
@@ -730,13 +735,13 @@ function MenuButtons({ items, labels, sliderNames = [], halfNames = [], onSelect
           sliderNames.includes(splitLabel(label).name) ? (
             <div key={label} className="menu-btn menu-slider">
               <Icon name="shape" />
-              <Label text={label} />
+              <Label text={label} toggle />
               <input type="range" tabIndex={-1} />
             </div>
           ) : (
             <div key={label} className="menu-btn">
               <Icon name="shape" />
-              <Label text={label} />
+              <Label text={label} toggle />
               <Icon name="dropdown" />
             </div>
           ),
@@ -746,7 +751,7 @@ function MenuButtons({ items, labels, sliderNames = [], halfNames = [], onSelect
           {labels.filter(isHalf).map((label) => (
             <div key={label} className="menu-btn">
               <Icon name="shape" />
-              <Label text={label} />
+              <Label text={label} toggle />
             </div>
           ))}
         </div>
@@ -824,10 +829,11 @@ function menuEntry(item, onSelect) {
         disabled={item.disabled}
         title={item.title}
         aria-expanded={item.group || item.dropdown ? open : undefined}
+        {...toggleProps(item)}
         onClick={() => onSelect(item.id)}
       >
         <Icon name={item.icon} />
-        <Label text={item.label} />
+        <Label text={item.label} toggle={isToggle(item)} />
         {item.warn && <span className="menu-warning"><Icon name="warning" /></span>}
         {(item.group || item.dropdown) && <Icon name={open ? 'dropdownOpen' : 'dropdown'} />}
         {item.more && <Icon name="more" />}
@@ -977,6 +983,37 @@ function useMirroredScroll(ref, active) {
   }, [ref, active]);
 }
 
+const TWINS = ['button', '.menu-well a', '.hud-resize'].map((field) => `${field}:not(.menu-sizer *)`).join(', ');
+/**
+ * ...and what's lit in one eye's copy (pointed at, or focused by the keys; the gamepad's lights both itself: Gamepad.jsx) is lit in
+ * the other's: `data-twin`, `hover` and / or `lit` (styles.css). Every panel's, the Object menu's and the Header Label's too.
+ * Looked at each frame, as the panels are drawn anew.
+ */
+function useMirroredLight(active) {
+  useEffect(() => {
+    if (!active) return;
+    let frame = 0;
+    const look = () => {
+      frame = requestAnimationFrame(look);
+      for (const root of document.querySelectorAll('.sbs-eyes')) {
+        const eyes = [...root.querySelectorAll('.sbs-eye')].map((eye) => [...eye.querySelectorAll(TWINS)]);
+        if (eyes.length !== 2) continue;
+        eyes.forEach((fields, k) => {
+          fields.forEach((field, i) => {
+            const twin = eyes[1 - k][i];
+            const light = twin ? [twin.matches(':hover') && 'hover', twin.matches(':focus-visible') && 'lit'].filter(Boolean).join(' ') : '';
+            if (light === (field.dataset.twin ?? '')) return;
+            if (light) field.dataset.twin = light;
+            else delete field.dataset.twin;
+          });
+        });
+      }
+    };
+    look();
+    return () => cancelAnimationFrame(frame); // (out of 3D: SBS, both copies go)
+  }, [active]);
+}
+
 /** A panel's size, dragged to by its corner: { width, height } in px, or null (fitting its buttons); remembered by `id` (threejs-ui). */
 function usePanelSize(id) {
   const key = `hudSize:${id}`;
@@ -1007,6 +1044,7 @@ function Hud({ panels, right, onSelect, error, sbs, resizable }) {
   const [perfSize, setPerfSize] = usePanelSize('performance');
   useClickOutside(panel, panels[0].open, () => onSelect(MENU_TOGGLE));
   useMirroredScroll(panel, sbs);
+  useMirroredLight(Boolean(sbs));
   const panelProps = { panels, onSelect, error, size: resizable ? size : null, onResize: resizable ? setSize : null, others: resizable ? { performance: { size: perfSize, onResize: setPerfSize } } : {} };
   // `right`: the Edit panel, in the top-right corner (resized by its bottom-left corner)
   const rightProps = right && { panels: right, onSelect, right: true, size: resizable ? rightSize : null, onResize: resizable ? setRightSize : null };
@@ -1289,6 +1327,7 @@ export default function App() {
   const menuOverlay = phone && inXR && !viewerState.stereo && (viewerState.handheld || domOverlay);
   // (what stopped the app last time, if anything: shown once, see Recovery.jsx)
   const [error, setError] = useState(takeLastError);
+  const [sceneName, setSceneName] = useState(null); // the scene's: the file's it was saved to or loaded from, without its extension
   const [contextLost, setContextLost] = useState(false); // the graphics card dropped the scene (see Recovery.jsx)
 
   // into an XR view, straight from the tap, at XR Resolution; whether it started
@@ -1440,7 +1479,7 @@ export default function App() {
   const cameraTrouble = tracking.open ? null : tracking.error || tracking.cameraError; // (its panel, open, says it itself)
   // what's gone wrong, at the foot of Options (threejs-ui README, Errors): the app's own, then the camera's, one a line
   const menuError = [error, cameraTrouble && `Camera: ${cameraTrouble}`].filter(Boolean).join('\n') || null;
-  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { inXR, passthroughAvailable, views, phone, input, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus }, gamepads, cameras: tracking.cameras, cameraError: tracking.cameraError });
+  const items = menuItems(state.textSizeDragged != null ? { ...state, textSize: state.textSizeDragged } : state, { inXR, passthroughAvailable, views, phone, input, checking: !support.checked && !phone, gyro: { supported: gyroSupported(), name: gyro, status: gyroStatus }, gamepads, cameras: tracking.cameras, cameraError: tracking.cameraError, sceneName });
   choosePad(state.gamepad);
   gyroUse.on = state.gyroTurning && Boolean(gyro) && !inXR; // (the gamepad's frame reads it, Gamepad.jsx)
   orbitMode.on = state.orbit === 'object'; // Controls → Orbit (the gamepad and the mouse read it: Gamepad.jsx, Scene.jsx)
@@ -1523,12 +1562,18 @@ export default function App() {
     else if (id === 'new') {
       record();
       actions.setBodies([platformBody()]); // (empty but for the platform)
+      setSceneName(null);
     }
-    else if (id === 'save')
-      saveScene({ bodies: state.bodies, registry, gravity: state.gravity }).catch((e) => {
-        console.error('[physics-sandbox] could not save the scene', e);
-        setError(`Couldn't save the scene: ${describe(e)}`);
-      });
+    else if (id === 'save') {
+      setError(null);
+      saveScene({ bodies: state.bodies, registry, gravity: state.gravity, name: sceneName, ask: !inXR }).then(
+        (name) => name && setSceneName(name),
+        (e) => {
+          console.error('[physics-sandbox] could not save the scene', e);
+          setError(`Couldn't save the scene: ${describe(e)}`);
+        },
+      );
+    }
     else if (id.startsWith(UNIMPORT_PREFIX)) {
       const model = id.slice(UNIMPORT_PREFIX.length);
       actions.removeImported(model);
@@ -1540,6 +1585,7 @@ export default function App() {
           setError(null);
           record();
           actions.setBodies(scene.bodies.some((b) => b.platform) ? scene.bodies : [platformBody(), ...scene.bodies]); // (one saved before the platform was an object: given one)
+          setSceneName(scene.name);
           if (scene.gravity !== undefined) actions.setGravity(scene.gravity);
         },
         (e) => {

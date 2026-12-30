@@ -31,14 +31,49 @@ const VERSION = 1;
 const round = (v, digits = 5) => +v.toFixed(digits);
 const vector = (v) => [round(v.x), round(v.y), round(v.z)];
 
+const EXTENSION = /\.(glb|gltf)$/i;
+/** A scene's name: its file's, without the extension. */
+export const sceneNameOf = (fileName) => fileName.replace(EXTENSION, '').trim();
+
 /**
- * The scene now as a .glb, downloaded. `bodies`: the objects (see
+ * Where a scene's saved: { name, handle? }, or null if it was called off. The browser's Save dialog, where there is one
+ * (Chrome, Edge): it says which name was given in the end. Without it (Firefox, Safari, Brave as it comes) the name's asked for,
+ * then downloaded. Neither can be shown in XR (`ask` false) or after a gamepad's press (not a click to the browser): downloaded
+ * under the name it has. `name`: the scene's, null until it's been saved or loaded: a dated one's suggested.
+ */
+async function saveTarget(name, ask) {
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
+  const suggested = name || `physics-sandbox-${stamp}`;
+  if (!ask || navigator.userActivation?.isActive === false) return { name: suggested };
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        id: 'physics-sandbox',
+        suggestedName: `${suggested}.glb`,
+        types: [{ description: 'glTF scene', accept: { 'model/gltf-binary': ['.glb'] } }],
+      });
+      return { name: sceneNameOf(handle.name) || suggested, handle };
+    } catch (e) {
+      if (e?.name === 'AbortError') return null; // (cancelled)
+      if (e?.name !== 'SecurityError') throw e; // (not allowed to show it here: the name's asked for)
+    }
+  }
+  const given = window.prompt('Save the scene as', suggested);
+  if (given === null) return null;
+  return { name: sceneNameOf(given.replace(/[\\/:*?"<>|]/g, '-')) || suggested };
+}
+
+/**
+ * The scene now saved as a .glb (see saveTarget for `name` and `ask`): resolves to the name it was saved under, the scene's from
+ * then on, or null if it was called off. `bodies`: the objects (see
  * Physics.jsx); `registry`: where their Rapier bodies are, for where they are
  * now and how they're moving; `gravity`: on or off.
  */
-export async function saveScene({ bodies, registry, gravity }) {
+export async function saveScene({ bodies, registry, gravity, name, ask = true }) {
+  const target = await saveTarget(name, ask); // (first, while the press still counts for the dialog)
+  if (!target) return null;
   const scene = new THREE.Scene();
-  scene.name = 'Physics Sandbox';
+  scene.name = target.name;
   scene.userData = { format: FORMAT, version: VERSION, gravity, units: 'metres, Y up' };
 
 
@@ -101,8 +136,13 @@ export async function saveScene({ bodies, registry, gravity }) {
   }
 
   const glb = await new GLTFExporter().parseAsync(scene, { binary: true });
-  const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
-  download(new Blob([glb], { type: 'model/gltf-binary' }), `physics-sandbox-${stamp}.glb`);
+  const blob = new Blob([glb], { type: 'model/gltf-binary' });
+  if (target.handle) {
+    const file = await target.handle.createWritable();
+    await file.write(blob);
+    await file.close();
+  } else download(blob, `${target.name}.glb`);
+  return target.name;
 }
 
 /** A pour's grains as one mesh (what Blender shows), and where each is (for opening it again). */
@@ -157,7 +197,7 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-/** Asks for a .glb and reads it: resolves to { bodies, gravity? }, or null if none was chosen. */
+/** Asks for a .glb and reads it: resolves to { name, bodies, gravity? }, or null if none was chosen. */
 export function openScene() {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
@@ -221,5 +261,5 @@ export async function readScene(file) {
   });
   if (!bodies.length) throw new Error(`${file.name} has no Physics Sandbox objects in it`);
   const extras = gltf.scene.userData;
-  return { bodies, gravity: extras?.format === FORMAT && typeof extras.gravity === 'boolean' ? extras.gravity : undefined };
+  return { name: sceneNameOf(file.name), bodies, gravity: extras?.format === FORMAT && typeof extras.gravity === 'boolean' ? extras.gravity : undefined };
 }

@@ -98,7 +98,9 @@ button {
   padding: 6px 10px;
   cursor: pointer;
 }
-button:hover { background: rgb(var(--ui-accent) / 0.3); }
+/* (data-twin: what's lit in 3D: SBS's other eye, useMirroredLight) */
+button:hover, button[data-twin~='hover'] { background: rgb(var(--ui-accent) / 0.3); }
+button[data-twin~='lit'], .menu-well a[data-twin~='lit'] { outline: 2px solid rgb(var(--ui-accent)); }
 
 /* options: equal-width grey buttons, one per setting, "icon  Name: Value" */
 .menu-items { display: flex; flex-direction: column; gap: var(--ui-gap); }
@@ -122,7 +124,7 @@ button:hover { background: rgb(var(--ui-accent) / 0.3); }
   text-align: left;
   font-size: calc(14px * var(--text-scale));
 }
-.menu-btn:hover:not(:disabled) { background: rgb(var(--ui-accent) / 0.3); border-color: rgb(var(--ui-accent) / 0.7); }
+.menu-btn:hover:not(:disabled), .menu-btn[data-twin~='hover']:not(:disabled) { background: rgb(var(--ui-accent) / 0.3); border-color: rgb(var(--ui-accent) / 0.7); }
 .menu-btn:disabled { opacity: 0.45; cursor: default; }
 .menu-btn .label { display: flex; flex: 1; gap: 18px; justify-content: space-between; min-width: 0; white-space: nowrap; line-height: 1.25; }
 .menu-btn .name { flex: none; }
@@ -172,7 +174,7 @@ button:hover { background: rgb(var(--ui-accent) / 0.3); }
   text-align: left;
   font-size: calc(13.5px * var(--text-scale));
 }
-.menu-option:hover:not(:disabled) { background: rgb(var(--ui-accent) / 0.3); border-color: rgb(var(--ui-accent) / 0.7); }
+.menu-option:hover:not(:disabled), .menu-option[data-twin~='hover']:not(:disabled) { background: rgb(var(--ui-accent) / 0.3); border-color: rgb(var(--ui-accent) / 0.7); }
 .menu-option.selected { background: rgb(var(--ui-accent) / 0.28); border-color: rgb(var(--ui-accent) / 0.7); } /* (the focus ring's colour) */
 .menu-option:disabled { opacity: 0.45; cursor: default; }
 /* a kind of material that may slow a load that's heavy already (perf.js): a warning icon at the right end (before a chevron) */
@@ -207,7 +209,7 @@ button:hover { background: rgb(var(--ui-accent) / 0.3); }
 }
 /* lit by the gamepad's stepping (Gamepad.jsx), as if pointed at */
 [data-pad-focus] { background: rgb(var(--ui-accent) / 0.42) !important; border-color: rgb(var(--ui-accent) / 0.9) !important; outline: 2px solid rgb(var(--ui-accent)); outline-offset: -2px; }
-.menu-remove:hover { color: var(--text); background: rgba(255, 90, 90, 0.35); border-color: rgba(255, 140, 140, 0.6); }
+.menu-remove:hover, .menu-remove[data-twin~='hover'] { color: var(--text); background: rgba(255, 90, 90, 0.35); border-color: rgba(255, 140, 140, 0.6); }
 .icon { display: inline-flex; flex: none; align-items: center; line-height: 0; }
 .icon svg { display: block; }
 .menu-btn > .icon svg, .hud .collapse .icon svg { width: var(--ui-icon); height: var(--ui-icon); } /* fields' and corner toggles' icons */
@@ -244,7 +246,7 @@ button:hover { background: rgb(var(--ui-accent) / 0.3); }
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M10 15L15 10M5.5 15L15 5.5M1 15L15 1'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M10 15L15 10M5.5 15L15 5.5M1 15L15 1'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
 }
-.hud-resize:hover { opacity: 1; }
+.hud-resize:hover, .hud-resize[data-twin~='hover'] { opacity: 1; }
 /* a panel on the right (Edit): its bottom-left corner, the lines mirrored */
 .hud-resize.left { right: auto; left: 3px; cursor: nesw-resize; transform: scaleX(-1); }
 .hud header { flex: none; }
@@ -449,7 +451,7 @@ body.menu-focus::after { content: ''; position: fixed; inset: 0; z-index: 1; bac
 /* the scene scale, last, after a | divider: plain text; off real size, pressed for it */
 .header-scale { display: flex; align-items: center; align-self: stretch; margin: 5px 0; padding-left: var(--ui-gap); border-left: 1px solid var(--ui-field-border); font-variant-numeric: tabular-nums; }
 .header-scale button { pointer-events: auto; align-self: stretch; padding: 0 2px; font: inherit; line-height: 1; color: inherit; background: none; border: 0; border-radius: 4px; cursor: pointer; }
-.header-scale button:hover { background: rgb(var(--ui-accent) / 0.3); }
+.header-scale button:hover, .header-scale button[data-twin~='hover'] { background: rgb(var(--ui-accent) / 0.3); }
 .sbs-eye > .header-label { pointer-events: none; }
 
 /* A well (Options → About), read-only: darkened and framed; names dimmed, values beside them, wrapping (as earth-threejs's); About's text can be selected, to copy the version */
@@ -472,5 +474,5 @@ body.menu-focus::after { content: ''; position: fixed; inset: 0; z-index: 1; bac
 .menu-well .well-value.warn { color: var(--ui-warn); }
 .menu-well.selectable { user-select: text; cursor: text; }
 .menu-well a { color: var(--ui-link); border-radius: 3px; text-underline-offset: 2px; }
-.menu-well a:hover { color: var(--text); }
+.menu-well a:hover, .menu-well a[data-twin~='hover'] { color: var(--text); }
 .menu-well a:focus-visible { outline: 2px solid rgb(var(--ui-accent)); outline-offset: 2px; }

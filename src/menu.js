@@ -660,7 +660,7 @@ function settingsById(state, env) {
       title: inXRView
         ? 'Not in XR: the headset turns you there'
         : gyro.name
-          ? 'Turning the controller turns the view (left / right) and tilts it (up / down), as well as the right stick; the reticle aims with it'
+          ? 'Turning the controller does what the right stick does: looks round (the reticle aims with it), orbits (Orbit: Object), or turns the selected object'
           : gyro.supported
             ? state.gyroTurning ? 'No gyro found yet: Gyro Controller picks one (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)' : 'Turn on, then Gyro Controller picks the gamepad (a PlayStation, PS4-style or Switch Pro controller; not one in Xbox mode)'
             : noWebHID,
@@ -682,7 +682,7 @@ function settingsById(state, env) {
       icon: 'gyroOn',
       slider: { ...GYRO_SENSITIVITY, value: state.gyroSensitivity },
       disabled: !gyro.name || !state.gyroTurning || inXRView,
-      title: !state.gyroTurning ? 'Turn Gyro Turning on first' : gyro.name ? 'How far the view turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
+      title: !state.gyroTurning ? 'Turn Gyro Turning on first' : gyro.name ? 'How far the view, or the selected object, turns for a turn of the controller (100%: as far)' : 'No gyro found in a gamepad',
     },
     ...tracking,
     {
@@ -765,7 +765,7 @@ function settingsById(state, env) {
       return { id, label: `${label}: ${on ? 'On' : 'Off'}`, icon: on ? icon : `${icon}Off`, title: ALLOW_TITLES[kind], half: true };
     }),
     { id: 'new', label: 'New', icon: 'newScene', title: 'Clear the disc: every object gone (Scene → Reset Objects brings back ten objects)' },
-    { id: 'save', label: 'Save', icon: 'save', title: 'Download the scene as glTF, which Blender imports (File → Import → glTF 2.0)' },
+    { id: 'save', label: env.sceneName ? `Save: ${env.sceneName.length > 24 ? `${env.sceneName.slice(0, 23)}…` : env.sceneName}` : 'Save', icon: 'save', title: `${env.sceneName ? `Save ${env.sceneName}.glb again, or under another name` : 'Save the scene'}, as glTF, which Blender imports (File → Import → glTF 2.0)` },
     { id: 'open', label: 'Load', icon: 'open', title: 'Load a scene (.glb) saved here, or one from Blender that kept its custom properties' },
     {
       id: 'volume',
